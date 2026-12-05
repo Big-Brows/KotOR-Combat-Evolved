@@ -636,6 +636,9 @@ void GameClick(int x, int y);
 #if defined(K2_UI_PC) || defined(K1_UI_XBOX)
 void K1PcQueryExit();
 void GameMouseDo(int x, int y, int nPhase, bool bLeft);
+#if KOTOR1 && defined(K2_UI_PC)
+void GameMouseMiddle(int x, int y, bool pressed);
+#endif
 bool IsGUIInGameOn();
 bool IosAnyMainPanelUp();
 extern int g_bMouseCameraRotateToggle;
@@ -1185,6 +1188,14 @@ extern "C" int SDL_main(int argc, char** argv)
 
             case SDL_MOUSEBUTTONDOWN:
             case SDL_MOUSEBUTTONUP:
+#if KOTOR1
+                if (SDL_IsChromebook() && ev.button.button == SDL_BUTTON_MIDDLE) {
+                    int x, y;
+                    PcMousePos(ev.button.x, ev.button.y, nWindowW, nWindowH, &x, &y);
+                    GameMouseMiddle(x, y, ev.type == SDL_MOUSEBUTTONDOWN);
+                    break;
+                }
+#endif
                 if (SDL_IsChromebook() &&
                     (ev.button.button == SDL_BUTTON_LEFT || ev.button.button == SDL_BUTTON_RIGHT)) {
                     int nX, nY;

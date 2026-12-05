@@ -236,6 +236,12 @@ public:
     void OnEnterMove(CSWGuiControl* pControl);
     void OnExitMove(CSWGuiControl* pControl);
 #if KOTOR1
+    void OnExplorationMode(CSWGuiControl* control);
+    void SetExplorationModeText();
+    void OnToggleWalk(CSWGuiControl* control);
+    void SetToggleWalkText();
+    void OnForceSpeedBlur(CSWGuiControl* control);
+    void SetForceSpeedBlurText();
     void OnAchLeft(CSWGuiControl* pControl);
     void OnAchRight(CSWGuiControl* pControl);
     void OnEnterAch(CSWGuiControl* pControl);
@@ -288,6 +294,9 @@ public:
     CSWGuiButton          m_btnAch;             // one row below Faster Movement
     CSWGuiButton          m_btnAchRight;
     CSWGuiButton          m_btnAchLeft;
+    CSWGuiButton          m_btnExploration, m_btnExplorationLeft, m_btnExplorationRight;
+    CSWGuiButton          m_btnToggleWalk, m_btnToggleWalkLeft, m_btnToggleWalkRight;
+    CSWGuiButton          m_btnForceSpeedBlur, m_btnForceSpeedBlurLeft, m_btnForceSpeedBlurRight;
 #endif
     int                   m_nStyle;
     int                   m_nTextScale;
@@ -356,6 +365,32 @@ K2GuiOptionsController::K2GuiOptionsController(CSWGuiManager* pGuiManager)
     AddAchRow(m_btnStyle.m_extent.h * 4);
     m_btnAch.AddEvent(0x2a, this, K2_HANDLER(OnDefault));
 
+#if defined(K2_UI_PC)
+    CloneSelectorRow(m_btnExploration, m_btnExplorationLeft, m_btnExplorationRight,
+                     m_btnStyle.m_extent.h * 5);
+    for (int event : {0x27, 0x2f, 0x30, 0x3f, 0x40})
+        m_btnExploration.AddEvent(event, this, K2_HANDLER(OnExplorationMode));
+    m_btnExplorationLeft.AddEvent(0x27, this, K2_HANDLER(OnExplorationMode));
+    m_btnExplorationRight.AddEvent(0x27, this, K2_HANDLER(OnExplorationMode));
+    m_btnExploration.AddEvent(0x2a, this, K2_HANDLER(OnDefault));
+
+    CloneSelectorRow(m_btnForceSpeedBlur, m_btnForceSpeedBlurLeft, m_btnForceSpeedBlurRight,
+                     m_btnStyle.m_extent.h * 6);
+    for (int event : {0x27, 0x2f, 0x30, 0x3f, 0x40})
+        m_btnForceSpeedBlur.AddEvent(event, this, K2_HANDLER(OnForceSpeedBlur));
+    m_btnForceSpeedBlurLeft.AddEvent(0x27, this, K2_HANDLER(OnForceSpeedBlur));
+    m_btnForceSpeedBlurRight.AddEvent(0x27, this, K2_HANDLER(OnForceSpeedBlur));
+    m_btnForceSpeedBlur.AddEvent(0x2a, this, K2_HANDLER(OnDefault));
+
+    CloneSelectorRow(m_btnToggleWalk, m_btnToggleWalkLeft, m_btnToggleWalkRight,
+                     m_btnStyle.m_extent.h * 7);
+    for (int event : {0x27, 0x2f, 0x30, 0x3f, 0x40})
+        m_btnToggleWalk.AddEvent(event, this, K2_HANDLER(OnToggleWalk));
+    m_btnToggleWalkLeft.AddEvent(0x27, this, K2_HANDLER(OnToggleWalk));
+    m_btnToggleWalkRight.AddEvent(0x27, this, K2_HANDLER(OnToggleWalk));
+    m_btnToggleWalk.AddEvent(0x2a, this, K2_HANDLER(OnDefault));
+#endif
+
     // m_moveToControls: 0 up, 1 left, 2 down, 3 right; the rows wrap like K1's Gameplay column.
     m_btnStyle.m_moveToControls[0] = &m_btnAch;
     m_btnStyle.m_moveToControls[2] = &m_btnRumble;
@@ -368,6 +403,19 @@ K2GuiOptionsController::K2GuiOptionsController(CSWGuiManager* pGuiManager)
     m_btnAch.m_moveToControls[0] = &m_btnMove;
     m_btnAch.m_moveToControls[2] = &m_btnStyle;
 
+#if defined(K2_UI_PC)
+    m_btnStyle.m_moveToControls[0] = &m_btnToggleWalk;
+    m_btnAch.m_moveToControls[2] = &m_btnExploration;
+    m_btnExploration.m_moveToControls[0] = &m_btnAch;
+    m_btnExploration.m_moveToControls[2] = &m_btnForceSpeedBlur;
+    m_btnForceSpeedBlur.m_moveToControls[0] = &m_btnExploration;
+    m_btnForceSpeedBlur.m_moveToControls[2] = &m_btnToggleWalk;
+    m_btnToggleWalk.m_moveToControls[0] = &m_btnForceSpeedBlur;
+    m_btnToggleWalk.m_moveToControls[2] = &m_btnStyle;
+    K2QolNarrowSelectorCaption(m_btnToggleWalk, m_btnToggleWalkLeft, m_btnToggleWalkRight);
+    K2QolNarrowSelectorCaption(m_btnForceSpeedBlur, m_btnForceSpeedBlurLeft, m_btnForceSpeedBlurRight);
+    K2QolNarrowSelectorCaption(m_btnExploration, m_btnExplorationLeft, m_btnExplorationRight);
+#endif
     SetActiveControl(&m_btnStyle, 0);
     SetUpOptions();
     K2QolNarrowSelectorCaption(m_btnStyle, m_btnStyleLeft, m_btnStyleRight);
@@ -569,6 +617,59 @@ void K2GuiOptionsController::CloneSelectorRow(CSWGuiButton& btn, CSWGuiButton& b
     btnRight.m_tail.bFocusOnHover = 0;
 }
 
+#if KOTOR1 && defined(K2_UI_PC)
+void K2GuiOptionsController::SetExplorationModeText()
+{
+    const bool modern = k1qol_modern_exploration() != 0;
+    m_btnExploration.m_text.m_params.SetText(CExoString(
+        modern ? "Out of Combat Gameplay: Modern" : "Out of Combat Gameplay: KotOR"));
+    m_btnExplorationLeft.m_tail.bVisible = modern;
+    m_btnExplorationRight.m_tail.bVisible = !modern;
+}
+
+void K2GuiOptionsController::OnExplorationMode(CSWGuiControl* control)
+{
+    if (!control->m_tail.nCurrentEventArg)
+        return;
+    k1qol_set_modern_exploration(!k1qol_modern_exploration());
+    SetExplorationModeText();
+}
+
+void K2GuiOptionsController::SetForceSpeedBlurText()
+{
+    const bool enabled = k1qol_force_speed_blur() != 0;
+    m_btnForceSpeedBlur.m_text.m_params.SetText(CExoString(
+        enabled ? "Force Speed Blur: On" : "Force Speed Blur: Off"));
+    m_btnForceSpeedBlurLeft.m_tail.bVisible = enabled;
+    m_btnForceSpeedBlurRight.m_tail.bVisible = !enabled;
+}
+
+void K2GuiOptionsController::OnForceSpeedBlur(CSWGuiControl* control)
+{
+    if (!control->m_tail.nCurrentEventArg)
+        return;
+    k1qol_set_force_speed_blur(!k1qol_force_speed_blur());
+    SetForceSpeedBlurText();
+}
+
+void K2GuiOptionsController::SetToggleWalkText()
+{
+    const bool enabled = k1qol_toggle_walk() != 0;
+    m_btnToggleWalk.m_text.m_params.SetText(CExoString(
+        enabled ? "Toggle Walk: On" : "Toggle Walk: Off"));
+    m_btnToggleWalkLeft.m_tail.bVisible = enabled;
+    m_btnToggleWalkRight.m_tail.bVisible = !enabled;
+}
+
+void K2GuiOptionsController::OnToggleWalk(CSWGuiControl* control)
+{
+    if (!control->m_tail.nCurrentEventArg)
+        return;
+    k1qol_set_toggle_walk(!k1qol_toggle_walk());
+    SetToggleWalkText();
+}
+#endif
+
 void K2GuiOptionsController::SetUpOptions()
 {
     m_nStyle = k2qol_icons();
@@ -588,6 +689,11 @@ void K2GuiOptionsController::SetUpOptions()
     SetRumbleText();
     SetSwapText();
     SetMoveText();
+#if KOTOR1 && defined(K2_UI_PC)
+    SetExplorationModeText();
+    SetForceSpeedBlurText();
+    SetToggleWalkText();
+#endif
 #if KOTOR1
     SetAchText();
 #endif
@@ -896,6 +1002,11 @@ void K2GuiOptionsController::OnDefault(CSWGuiControl* pControl)
 #endif
     k2qol_set_rumble(RumbleOrder()[0]);
     k2qol_set_swap_face_buttons(0);
+#if KOTOR1 && defined(K2_UI_PC)
+    k1qol_set_modern_exploration(0);
+    k1qol_set_force_speed_blur(1);
+    k1qol_set_toggle_walk(0);
+#endif
     k2qol_set_faster_movement(1);
 #if KOTOR1
     k2qol_set_achievements(1);
@@ -995,16 +1106,21 @@ void CSWGuiOptionsMain::K2QolAddControllerButton()
 #endif
 }
 
+void K2QolOpenOtherSettings(CSWGuiManager* manager)
+{
+    K2GuiOptionsController* pPage = new K2GuiOptionsController(manager);
+#if !KOTOR1  // as K1's own pages do (OnFeedbackOpt ...): no replacement border
+    pPage->AddExtraBorderPanel(manager, CExoString("bg_replacement"));
+#endif
+    manager->AddPanel(pPage, 3, 1);
+}
+
 // CSWGuiOptionsMain::OnFeedbackOpt's three calls, with this page.
 void CSWGuiOptionsMain::K2QolOnController(CSWGuiControl* pControl)
 {
     if (!pControl->m_tail.nCurrentEventArg)
         return;
-    K2GuiOptionsController* pPage = new K2GuiOptionsController(m_pGuiManager);
-#if !KOTOR1  // as K1's own pages do (OnFeedbackOpt ...): no replacement border
-    pPage->AddExtraBorderPanel(m_pGuiManager, CExoString("bg_replacement"));
-#endif
-    m_pGuiManager->AddPanel(pPage, 3, 1);
+    K2QolOpenOtherSettings(m_pGuiManager);
 }
 
 void CSWGuiOptionsMain::K2QolOnEnterController(CSWGuiControl* pControl)

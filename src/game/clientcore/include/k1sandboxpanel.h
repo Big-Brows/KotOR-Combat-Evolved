@@ -1,5 +1,3 @@
-// Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-// Updated for KotOR:CE v0.2 on 2026-11-24; see docs/LOCAL_CHANGES.md.
 #include "k1sandboxbrowser.h"
 #include "k1sandboxpreview.h"
 struct K1SandboxMenuMemory {bool valid=false,friendly=false;int faction=-1,type=-1,variant=0,look=0,color=0,combat=0,factionTop=0,typeTop=0,focus=0;CExoString status;};
@@ -23,7 +21,9 @@ public:
     K1SandboxPreview preview;
     std::vector<K1SandboxFaction> browser;
     int faction=-1,type=-1,stance=0,npc=0,variant=0,look=0;
-    int saberColor=0,combatStance=0;bool hasSaber=false,singleSaber=false,staffSaber=false,dualSaber=false;
+    int saberColor=0,combatStance=0;bool hasSaber=false;
+    bool stanceVisible=false,stanceSelectable=false,staffStance=false,dualStance=false,rangedStance=false;
+    unsigned int availableStances=0;
     bool friendly=false,wasActive=false,wasPaused=false;
     float scale=1,fontScale=1;
     unsigned long long areaId=OBJECT_INVALID;
@@ -137,21 +137,39 @@ public:
         if(!actor->LoadFromTemplate(CResRef(resource),0)) {statsLabel.m_text.m_params.SetText(CExoString("NPC resources unavailable."));return;}
         if(!entry && stance==1)EquipFixtureWeapon(actor.get(),"g_w_drkjdisbr002");
         if(!entry && stance==2)EquipFixtureWeapon(actor.get(),"g_w_lghtsbr02",CSWInventory::SLOT_LEFTWEAPON);
+        if(entry && entry->named)PrepareNamedNpcLoadout(actor.get());
         auto* right=NativeNpcRightItem(actor.get());auto* left=actor->m_pInventory->GetItemInSlot(CSWInventory::SLOT_LEFTWEAPON);
         hasSaber=right && SaberType(right->m_baseItem);
-        staffSaber=hasSaber && right->m_baseItem==BASE_ITEM_DOUBLE_BLADED_LIGHTSABER;
-        dualSaber=hasSaber && left && left!=right && SaberType(left->m_baseItem);
-        singleSaber=hasSaber && !staffSaber && !dualSaber;
+        staffStance=hasSaber && right->m_baseItem==BASE_ITEM_DOUBLE_BLADED_LIGHTSABER;
+        dualStance=hasSaber && left && left!=right && SaberType(left->m_baseItem);
+        rangedStance=NpcRangedEquipped(actor.get());
+        stanceVisible=hasSaber || rangedStance;
+        stanceSelectable=hasSaber && !staffStance && !dualStance;
         SandboxSaberColor(actor.get(),saberColor);
         selectedIndicator=entry?entry->indicator:"";
         if(entry) {
             auto* right=NativeNpcRightItem(actor.get());auto* left=actor->m_pInventory->GetItemInSlot(CSWInventory::SLOT_LEFTWEAPON);
             const bool staff=right && (DoubleSwordType(right->m_baseItem) || right->m_baseItem==BASE_ITEM_DOUBLE_BLADED_LIGHTSABER || right->m_baseItem==BASE_ITEM_QUARTER_STAFF || right->m_baseItem==BASE_ITEM_GHAFFI_STICK);
             const bool dual=right && left && right!=left && (SingleMeleeType(right->m_baseItem) || right->m_baseItem==BASE_ITEM_STUN_BATON) && (SingleMeleeType(left->m_baseItem) || left->m_baseItem==BASE_ITEM_STUN_BATON);
-            selectedIndicator+=!NativeNpcMeleeEquipped(actor.get())?" (Native ranged)":staff?" (Stance: Double-blade)":dual?" (Stance: Dual sabers)":" (Stance: Yellow)";
+            if(NativeNpcMeleeEquipped(actor.get())) {
+                stanceVisible=true;stanceSelectable=!staff && !dual;staffStance=staff;dualStance=dual;
+            }
+        }
+        if (rangedStance) stanceSelectable=true;
+        if (FixedCompanionStances(actor.get())) stanceSelectable=false;
+        availableStances=rangedStance ? (1u<<4)|(1u<<8) : (1u<<0)|(1u<<9);
+        if (rangedStance) {
+            for (int mode=1;mode<rangedModeCount;++mode)
+                if (KnownRangedFeat(actor.get(), rangedModes[mode])) availableStances|=1u<<(mode+4);
+        } else {
+            for (int style=1;style<4;++style)
+                if (MeleeStanceRank(actor.get(),style)) availableStances|=1u<<style;
         }
         auto* s=actor->m_pStats;
-        if(combatTemplate!=resource){combatTemplate=resource;combatStance=NpcCombatPolicy(actor.get()).stance;}
+        if(combatTemplate!=resource){
+            combatTemplate=resource;
+            combatStance=rangedStance ? 8 : 9;
+        }
         char stats[384];snprintf(stats,sizeof(stats),"Level: %d    HP: %d/%d    Force: %d/%d\nSTR %d  DEX %d  CON %d  INT %d  WIS %d  CHA %d\nFeats: %d    Max Poise: %d%%    Parry Chance: %d%%",s->GetLevel(0),actor->GetCurrentHitPoints(0),actor->GetMaxHitPoints(0),s->m_nCurrentForcePoints,actor->GetMaxForcePoints(),s->m_nSTRBase,s->m_nDEXBase,s->m_nCONBase,s->m_nINTBase,s->m_nWISBase,s->m_nCHABase,s->m_feats.m_count,NpcCombatPolicy(actor.get()).poise,NpcParryPercent(actor.get()));
         statsLabel.m_text.m_params.SetText(CExoString(stats));
         std::unique_ptr<CSWSCreature> appearance;
@@ -164,11 +182,14 @@ public:
     void Refresh(){
         auto* t=SelectedType();const bool chosen=t!=nullptr;
         variantLabel.m_tail.bVisible=appearanceLabel.m_tail.bVisible=statsLabel.m_tail.bVisible=chosen;
-        colorLabel.m_tail.bVisible=combatLabel.m_tail.bVisible=chosen && hasSaber;
-        for(int i:{ColorLeft,ColorRight,CombatLeft,CombatRight}){buttons[i].m_tail.bVisible=chosen && hasSaber;buttons[i].SetEnabled(chosen && hasSaber && (i==ColorLeft || i==ColorRight || singleSaber));}
-        const char* colors[]={"Native","Blue","Red","Green","Yellow","Purple"};const char* combats[]={"Yellow","Red","Blue"};
+        colorLabel.m_tail.bVisible=chosen && hasSaber;
+        combatLabel.m_tail.bVisible=chosen && stanceVisible;
+        for(int i:{ColorLeft,ColorRight}){buttons[i].m_tail.bVisible=chosen && hasSaber;buttons[i].SetEnabled(chosen && hasSaber);}
+        for(int i:{CombatLeft,CombatRight}){buttons[i].m_tail.bVisible=chosen && stanceVisible;buttons[i].SetEnabled(chosen && stanceSelectable);}
+        const char* colors[]={"Native","Blue","Red","Green","Yellow","Purple"};
+        const char* combats[]={"Yellow","Red","Blue","Purple","Attack","Rapid Shot","Power Blast","Sniper Shot","Auto","Auto"};
         colorLabel.m_text.m_params.SetText(CExoString((std::string("Saber colour: ")+colors[saberColor]).c_str()));
-        combatLabel.m_text.m_params.SetText(CExoString((std::string("Stance: ")+(staffSaber?"Double-blade":dualSaber?"Dual Sabers":combats[combatStance])).c_str()));
+        combatLabel.m_text.m_params.SetText(CExoString((std::string("Stance: ")+(rangedStance?combats[combatStance]:staffStance?"Double-blade":dualStance?(hasSaber?"Dual Sabers":"Dual weapons"):combats[combatStance])).c_str()));
         preview.view.friendly=friendly;
         for(int i:{StanceLeft,StanceRight,AppearanceLeft,AppearanceRight,Team,Spawn}){buttons[i].m_tail.bVisible=chosen;buttons[i].SetEnabled(chosen);}
         if(chosen) {
@@ -207,7 +228,13 @@ public:
         }
         if(control==&buttons[Team]){friendly=!friendly;UpdatePreview();}
         if(hasSaber && (control==&buttons[ColorLeft] || control==&buttons[ColorRight])){saberColor=(saberColor+6+(control==&buttons[ColorLeft]?-1:1))%6;UpdatePreview();}
-        if(singleSaber && (control==&buttons[CombatLeft] || control==&buttons[CombatRight])){combatStance=(combatStance+3+(control==&buttons[CombatLeft]?-1:1))%3;UpdatePreview();}
+        if(stanceSelectable && (control==&buttons[CombatLeft] || control==&buttons[CombatRight])){
+            const int step=control==&buttons[CombatLeft]?-1:1;
+            do {
+                combatStance=(combatStance+10+step)%10;
+            } while (!(availableStances&(1u<<combatStance)));
+            UpdatePreview();
+        }
         if(control==&buttons[Ai])SandboxSetAi(!sandboxAi);
         if(control==&buttons[TargetPlayer])SandboxSetTargetPlayer(!sandboxTargetPlayer);
         if(t && control==&buttons[Spawn]){CExoString message;SandboxSpawn(t->group<0?variant:0,friendly,message,t->group,t->variants[variant].source>=0?t->variants[variant].source:t->variants[variant].looks[look],true,AppearanceEntry(),saberColor,combatStance);status.m_text.m_params.SetText(message);}

@@ -4926,6 +4926,19 @@ int PartTriMesh::HitCheckGeom(Vector const& a, Vector& b, Vector* c, CHitInfo* h
     MdlNodeTriMesh* node = static_cast<MdlNodeTriMesh*>(m_pVertexPrimitive->m_pNode);
     if (node != 0 && (node->m_nFlags & NODE_SABER) == NODE_SABER)
         return 0;
+#if KOTOR1
+    if (node && h->m_bSkipCameraLightShafts) {
+        // Use the effect texture rather than the part name. Some shafts are
+        // named Plane or Object, and some solid support meshes are named Beam.
+        constexpr const char* shaftTextures[] = {
+            "LKOfx_clouds", "LDA_lbeam", "LKA_LightBeams", "LKA_LightBeams2",
+            "FX_sun01", "LMG_sun01",
+        };
+        for (const char* texture : shaftTextures)
+            if (_stricmp(node->m_szTexture, texture) == 0)
+                return 0;
+    }
+#endif
 #ifdef K2_FIX_ENGINE_BUGS
     if (node == 0)
         return 0;

@@ -1,5 +1,3 @@
-// Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-// Updated for KotOR:CE v0.2 on 2026-11-24; see docs/LOCAL_CHANGES.md.
 #pragma once
 class CSWGuiMainInterface;
 class CSWSObject;
@@ -30,6 +28,14 @@ void K1EngageFatalMeleeDamage(CSWSCreature* target,CGameEffect* effect);
 const char* K1EngageDismemberModel(CSWCCreature* actor,const CResRef& original,int slot);
 
 bool K1EngageEnabled();
+// Extra integer on native damage effects emitted by weapon attacks.
+constexpr int k1WeaponDamageIndex=22;
+constexpr int K1ArmorReductionPercent(int defense) {
+    return defense<15?0:defense>=31?50:10+5*((defense-15)/2);
+}
+constexpr int K1ArmorDamage(int damage,int defense) {
+    return damage>0?damage-int(static_cast<long long>(damage)*K1ArmorReductionPercent(defense)/100):damage;
+}
 void K1EngagePreloadNavigation(CSWCArea* area);
 void K1EngageUnloadNavigation(unsigned long long areaId);
 bool K1EngageArenaLoadoutActive();
@@ -43,7 +49,9 @@ const char* K1EngageBodyRigResource(CSWCCreature* actor,const CResRef& original)
 void K1EngageBeforeBodyUnload(CSWCCreature* actor);
 bool K1EngageOwnsEnemy(unsigned long long serverId);
 bool K1EngageEnemyMovementOwned(unsigned long long serverId);
+bool K1EngageOwnsNpcGait(CSWCCreature* owner);
 bool K1EngageEnemyForceWalk(unsigned long long serverId);
+bool K1EngageIsAjuntaPall(CSWSCreature* actor);
 bool K1EngageEnemyAttack(CSWSCreature* enemy,unsigned long long target);
 float K1EngageEnemyMeleeRange(CSWSCreature* enemy);
 bool K1EngageEnemyHasClearShot(CSWSCreature* enemy,CSWSObject* target);
@@ -59,6 +67,8 @@ bool K1EngageMouse(bool left, bool down);
 void K1EngageUpdate(float delta);
 void K1EngageDetected(bool automatic=false);
 void K1EngageSuspend();
+void K1EngageEndForScene();
+void K1EngageQueueArenaRoundEnd(CSWSCreature* victim, CSWSCreature* attacker);
 bool K1EngageEnter();
 bool K1EngageTryDisengage();
 bool K1EngageCancelQueuedActions();
@@ -66,12 +76,17 @@ bool K1EngageMayClearCombat();
 void K1EngageHud(CSWGuiMainInterface* hud);
 void K1EngageHudDestroyed(CSWGuiMainInterface* hud);
 bool K1EngageOwnsPlayer(unsigned long long serverId);
+bool K1EngageBlocksNativePlayerAttack(unsigned long long id);
 bool K1EngageHoldNativeAction(unsigned long long serverId, int action);
 bool K1EngageFastUtility(CSWSCreature* actor);
 bool K1EngageProtectForceCast(CSWSCreature* actor);
 void K1EngageUtilityCompleted(CSWSCreature* actor);
 bool K1EngageCanMovePastCombatMarker(CSWSCreature* actor);
 bool K1EngageIncomingMelee(CSWSCreature* attacker, CSWSObject* target);
+bool K1EngageSandboxCreature(unsigned long long actorId);
+bool K1EngageFastSandboxCreature(unsigned long long actorId);
+bool K1EngageSandboxMelee(CSWSCreature* actor);
+void K1EngageStartSandboxMelee(CSWSCreature* actor,CSWSCreature* target,int swingMs);
 bool K1EngageIncomingContact(CSWSCreature* attacker, CSWSObject* target);
 bool K1EngageBlocksMelee(unsigned long long attacker, unsigned long long target);
 bool K1EngageGuardContact(unsigned long long attacker,unsigned long long target);
@@ -91,6 +106,7 @@ bool K1EngagePoiseBladeOffset(Part* part,Vector& offset);
 void K1EngageModelProbe(CSWGuiScene& scene);
 void K1EngageKey(int scancode, bool down);
 void K1EngageCycleStance();
+bool K1EngageRangedGait(const CSWCCreature* actor);
 bool K1EngageLook(int dx, int dy);
 bool K1EngageControl(CSWPlayerControl* control, float delta);
 bool K1EngageCamera(CSWCameraOnAStick* camera);

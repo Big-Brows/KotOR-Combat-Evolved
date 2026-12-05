@@ -1,5 +1,6 @@
 #include "k2stdint.h"
 #include "nwsplayer.h"
+#include <cstdlib>
 #include "nwsplayerluo.h"
 #include "nwsjournal.h"
 #include "nwsobject.h"
@@ -658,6 +659,9 @@ int64_t CSWSPlayer::LoadCreatureData(CResRef resRef, CSWSCreature* pCreature)
     int        bSuccess;
 
     CResGFF* pGff = new CResGFF(RESTYPE_BIC, const_cast<char*>("BIC "), resRef);
+    const bool test = std::getenv("K1_SANDBOX_MENU_TEST") != nullptr;
+    if (test)
+        fprintf(stderr, "K1_SANDBOX_BIC valid=%d\n", pGff->m_nValid);
 
     if (pGff->m_nValid != 0)
     {
@@ -666,6 +670,8 @@ int64_t CSWSPlayer::LoadCreatureData(CResRef resRef, CSWSCreature* pCreature)
 
         int64_t nResult =
             pCreature->m_pStats->ReadStatsFromGff(pGff, &topStruct, &pCreature->m_appearance);
+        if (test)
+            fprintf(stderr, "K1_SANDBOX_BIC stats=%lld\n", static_cast<long long>(nResult));
 
         if (nResult != 0)
         {
@@ -699,6 +705,8 @@ int64_t CSWSPlayer::LoadCreatureData(CResRef resRef, CSWSCreature* pCreature)
         pCreature->ReadItemsFromGff(pGff, &topStruct, 0, 1, 0);
         pCreature->m_pStats->ReadSpellsFromGff(pGff, &topStruct);
         pCreature->PostProcess();
+        if (test)
+            fprintf(stderr, "K1_SANDBOX_BIC postprocess=1\n");
     }
 
     pGff->Dump(0);

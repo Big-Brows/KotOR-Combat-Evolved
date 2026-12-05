@@ -2,6 +2,7 @@
 
 #include "k2stdint.h"
 #include "port/aslglapi.h"
+#include "port/k2qolapi.h"
 #include "port/sdlapi.h"
 #include "port/win32api.h"
 #if KOTOR1
@@ -2582,8 +2583,13 @@ void GLRender::SetViewTransform(Vector& vPosition, Quaternion& qRotation)
     ASLgl::glTranslatef(-vPosition.x, -vPosition.y, -vPosition.z);
 }
 
-void GLRender::RenderObjectsVTC(Aurora::AuroraPrimitiveTypes eType, unsigned int nPool, int nCount)
+void GLRender::RenderGlyphs(unsigned int nPool, int nCount)
 {
+    if (nCount <= 0)
+        return;
+#if KOTOR1 && defined(_WIN32) && defined(K2_HOST_BUILD)
+    const int previousProgram = k1host_begin_glyph_draw();
+#endif
     if (AurVertexBufferObjectARBAvailable())
     {
         char* pPool = reinterpret_cast<char*>(reinterpret_cast<uintptr_t>(manRef->GetPool(nPool)));
@@ -2597,15 +2603,14 @@ void GLRender::RenderObjectsVTC(Aurora::AuroraPrimitiveTypes eType, unsigned int
         ASLgl::glVertexPointer(3, GL_FLOAT, sizeof(RenderVertexVTC), static_cast<void*>(0));
         ASLgl::glColorPointer(4, GL_UNSIGNED_BYTE, sizeof(RenderVertexVTC), reinterpret_cast<void*>(offsetof(RenderVertexVTC, color)));
         ASLgl::glTexCoordPointer(2, GL_FLOAT, sizeof(RenderVertexVTC), reinterpret_cast<void*>(offsetof(RenderVertexVTC, u)));
-        ASLgl::glDrawArrays(primTypeTranslationTable[eType], 0, nCount);
+        ASLgl::glDrawArrays(primTypeTranslationTable[Aurora::kPrimTriangles], 0, nCount);
         ASLgl::glBindBufferARB(GL_ARRAY_BUFFER, 0);
         ASLgl::glDisableClientState(GL_COLOR_ARRAY);
     }
     else
     {
-        ASLgl::glBegin(primTypeTranslationTable[eType]);
+        ASLgl::glBegin(primTypeTranslationTable[Aurora::kPrimTriangles]);
         RenderVertexVTC* pVertex = reinterpret_cast<RenderVertexVTC*>(reinterpret_cast<uintptr_t>(manRef->GetPool(nPool)));
-        if (nCount > 0)
         for (uint64_t i = static_cast<unsigned int>(nCount); i > 0; i--)
         {
             ASLgl::glColor4ubv(reinterpret_cast<unsigned char*>(&pVertex->color));
@@ -2615,6 +2620,9 @@ void GLRender::RenderObjectsVTC(Aurora::AuroraPrimitiveTypes eType, unsigned int
         }
         ASLgl::glEnd();
     }
+#if KOTOR1 && defined(_WIN32) && defined(K2_HOST_BUILD)
+    k1host_end_glyph_draw(previousProgram);
+#endif
 }
 
 void GLRender::RenderObjectsVTCQuadUP(RenderVertexVTC* paVertices, int nCount)
@@ -8601,7 +8609,7 @@ static bool s_bK1SpeedBlurHistory;   // the texture holds the last blurred frame
 // m_fAccumulationRatio (the port's program 0x101), and the result is kept for the next frame.
 static void K1RenderSpeedBlur()
 {
-    if (!GLRender::m_bSpeedBlurEnabled || preferPerfToVisual)
+    if (!GLRender::m_bSpeedBlurEnabled || preferPerfToVisual || !k1qol_force_speed_blur())
     {
         s_bK1SpeedBlurHistory = false;
         return;

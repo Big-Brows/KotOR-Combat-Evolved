@@ -1,4 +1,5 @@
 #include "k2stdint.h"
+#include "k1sandboxmodule.h"
 #include "port/Mac/MacMain.h"
 #include "swguiexamine.h"
 #include "serverexoappinternal.h"
@@ -8,6 +9,7 @@
 #include "swguidynamic.h"
 #include "exoresman.h"
 #include "guiingame.h"
+#include "port/k1engage.h"
 #include "nwsobject.h"
 #include "nwsplaceable.h"
 #include "nwsrules.h"
@@ -2259,6 +2261,9 @@ doHide:
 void CGuiInGame::SetGlobalDialogState(int state)
 {
     m_nGlobalDialogState = state;
+#if KOTOR1 && defined(K2_UI_PC)
+    if (state) K1EngageEndForScene();
+#endif
 #if !KOTOR1  // K1 has no letterbox-mode global
     g_bLetterBoxMode = (state == 1);
 #endif
@@ -3904,6 +3909,7 @@ void CGuiInGame::UnlockDialogParticipantOrientations()
 
 void CGuiInGame::StartGlobalFade(int a, float b, float c, const Vector& d)
 {
+    if(getenv("K1_FADE_TRACE"))fprintf(stderr,"K1_FADE_START type=%d delay=%g duration=%g dialog=%d hold=%d\n",a,b,c,m_nGlobalDialogState,m_bHoldFadeInForDialog);
 #if KOTOR1
     // K1: no demo-screen or override gates, and the fade is re-added without a PanelExists test
     if (m_pGlobalFade != 0) {
@@ -5419,7 +5425,8 @@ void CGuiInGame::ShowPartySelection(const CExoString& text, int a, int forceNpc1
         return;
     }
     CSWArea* pArea = pServerExoApp->GetPlayerCreature()->GetArea();
-    if (__builtin_expect(a == 0, 1) && static_cast<CSWSArea*>(pArea)->m_nUnescapable != 0) {
+    if (__builtin_expect(a == 0, 1) && static_cast<CSWSArea*>(pArea)->m_nUnescapable != 0 &&
+        !K1IsSandboxModule(pServerExoApp->GetModuleName())) {
         return;
     }
     if (m_pGuiManager->PanelExists(m_pMessagesPanel)) {

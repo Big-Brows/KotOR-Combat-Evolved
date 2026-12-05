@@ -101,7 +101,9 @@ bool Relative(const char* pszIn, std::string& rel)
         if (c == '\\') c = '/';
     while (rel.size() >= 2 && rel[0] == '.' && rel[1] == '/') rel.erase(0, 2);
     while (!rel.empty() && rel[0] == '/' && pszIn[0] != '/') rel.erase(0, 1);
-    if (rel.empty() || rel == "." || rel[0] == '/' || rel.compare(0, 2, "..") == 0) return false;
+    // Save-directory enumeration can prefix an absolute Windows alias with "./".
+    if (rel.empty() || rel == "." || rel[0] == '/' || DrivePath(rel.c_str()) ||
+        rel.compare(0, 2, "..") == 0) return false;
     return true;
 }
 

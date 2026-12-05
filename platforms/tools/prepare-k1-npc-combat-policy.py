@@ -41,6 +41,8 @@ rows=['2DA V2.0','','alias module source tag hp level poise parry stance gender 
 story={}
 legacy={}
 for c in catalog['coverage']:
+    if c.get('named') or c.get('creature') or c.get('droid') or c.get('selkath'):
+        continue  # Sandbox uses the default HP policy for these actors.
     alias=c['template'];s=roster[alias];p=policies[alias]
     source=c['source'][:-4]
     module=c['module'][:-2] if c['module'].endswith('_s') else c['module']

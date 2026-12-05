@@ -8,12 +8,14 @@
 #include "swguidrawable.h"
 #include "guiingame.h"
 #include "clientexoapp.h"
+#include "clientexoappinternal.h"
 #include "appmanager.h"
 #include "exoresman.h"
 #include "exoinputinternal.h"
 #include "swparty.h"
 #include "nwccreature.h"
 #include "swguimainchargen.h"
+#include "swguimainmenu.h"
 #include "nwcanimbase.h"
 #include "AURORA/aurmodel.h"
 #include "twodimarray.h"
@@ -30,9 +32,13 @@
 #include "nwchandlemessage.h"
 #include "clientoptions.h"
 #include "nwccreaturestats.h"
+#include "nwsrules.h"
 #include "restype.h"
 #include "serverexoappinternal.h"
 #include "nwscriptconst.h"
+#if KOTOR1 && defined(K2_UI_PC)
+#include "k1sandboxsaves.h"
+#endif
 
 extern CTlkTable* g_pTlkTable;
 
@@ -695,25 +701,12 @@ void CSWGuiClassSelection::OnSelectButton(CSWGuiControl* pControl)
 #endif
 }
 
-// Hands the selected creature and module over to the game proper, pushes the panel state and starts
-// the module.
-void CSWGuiClassSelection::BeginPlayGame()
-{
 #if KOTOR1
-    g_pAppManager->m_pClientExoApp->BusyWaitMenuMusic();
-    g_pAppManager->m_pClientExoApp->GetInGameGui()->SetGlobalUnpauseableState(1);
-
+void StartK1CharacterSession(const CExoString& module)
+{
+    auto* pClientExoApp = g_pAppManager->m_pClientExoApp;
     CExoString sLoadScreen;
-
-    CClientExoApp* pClientExoApp = g_pAppManager->m_pClientExoApp;
-    CNetLayer* pNet;
-    m_pSelectedCreature->m_pStats->m_nForcePoints = 0;
-
-    g_pAppManager->CreateServer(0);
-
-    m_pSelectedCreature->SaveCharGenCreature();
-
-    pNet = pClientExoApp->GetNetLayer();
+    auto* pNet = pClientExoApp->GetNetLayer();
     {
         CExoString sClientName = pClientExoApp->GetClientName();
         pNet->StartConnectToSession(0, sClientName, CExoString(""), 10,
@@ -722,22 +715,55 @@ void CSWGuiClassSelection::BeginPlayGame()
 
     pClientExoApp->GetSWCMessage()->SendPlayerToServerStatus_RequestStatus();
 
-    sLoadScreen.Format(const_cast<char*>("%c%s.%s %s"), 's', "Module", "Load", m_sModuleName.CStr());
+    sLoadScreen.Format(const_cast<char*>("%c%s.%s %s"), 's', "Module", "Load", module.CStr());
 
     pClientExoApp->GetNetLayer()->SendMessageToPlayer(
         CNetLayer::PLAYERID_SERVER, reinterpret_cast<unsigned char*>(sLoadScreen.CStr()), sLoadScreen.GetLength(), 0);
 
     pClientExoApp->SetPlayerCharacterName(CExoString("temp"));
 
-    SetToBeDeleted(0);
-
     pClientExoApp->SetInputClass(INPUTCLASS_GAME, 1);
-    pClientExoApp->SetLoadScreenByModuleName(m_sModuleName);
+    pClientExoApp->SetLoadScreenByModuleName(module);
     pClientExoApp->SetLoadMusic(
-        pClientExoApp->GetLoadMusicByModuleName(m_sModuleName));
+        pClientExoApp->GetLoadMusicByModuleName(module));
     pClientExoApp->ShowLoadScreen(1, 1, 0);
     pClientExoApp->SetLoadScreenHint(
-        pClientExoApp->GetNextLoadScreenHintSTRREF(m_sModuleName, 0));
+        pClientExoApp->GetNextLoadScreenHintSTRREF(module, 0));
+}
+#endif
+
+// Hands the selected creature and module over to the game proper, pushes the panel state and starts
+// the module.
+void CSWGuiClassSelection::BeginPlayGame()
+{
+#if KOTOR1
+    g_pAppManager->m_pClientExoApp->BusyWaitMenuMusic();
+    g_pAppManager->m_pClientExoApp->GetInGameGui()->SetGlobalUnpauseableState(1);
+
+    CClientExoApp* pClientExoApp = g_pAppManager->m_pClientExoApp;
+    m_pSelectedCreature->m_pStats->m_nForcePoints = 0;
+
+#ifdef K2_UI_PC
+    if (IsSandboxDestination()) {
+        K1SandboxSaves::UseSandboxSavePath(true);
+        const int modal = m_pGuiManager->GetPosInModalStack(this);
+        if (modal > 0)
+            m_pGuiManager->m_modalPanels.m_pArray[modal - 1]->SetToBeDeleted(1);
+        if (auto* menu = pClientExoApp->m_pInternal->m_pMainMenuPanel)
+            menu->SetToBeDeleted(1);
+        m_pSelectedCreature->m_pStats->m_nExperience = g_pRules->m_aExpTable[19];
+        static_cast<CSWCLevelUpStats*>(m_pSelectedCreature->m_pStats)->m_lstPackageResRefs.m_count = 0;
+        fprintf(stderr, "K1_SANDBOX_DUNE_START xp=%u\n",
+                static_cast<unsigned int>(m_pSelectedCreature->m_pStats->m_nExperience));
+    }
+#endif
+
+    g_pAppManager->CreateServer(0);
+
+    m_pSelectedCreature->SaveCharGenCreature();
+
+    StartK1CharacterSession(m_sModuleName);
+    SetToBeDeleted(0);
 #else
     g_pAppManager->m_pClientExoApp->BusyWaitMenuMusic();
     g_pAppManager->m_pClientExoApp->GetInGameGui()->SetGlobalUnpauseableState(1);
@@ -785,6 +811,12 @@ void CSWGuiClassSelection::BeginPlayGame()
 
 void CSWGuiClassSelection::HandleCancelButton()
 {
+#if KOTOR1 && defined(K2_UI_PC)
+    if (IsSandboxPreview() || IsSandboxDestination()) {
+        SetToBeDeleted(1);
+        return;
+    }
+#endif
     SetToBeDeleted(0);
 #if KOTOR1
     g_pAppManager->m_pClientExoApp->DisplayMainMenu(0);
@@ -824,6 +856,9 @@ void CSWGuiClassSelection::HandleInputEvent(int type, int val)
 
 void CSWGuiClassSelection::OnPanelAdded()
 {
+#if KOTOR1 && defined(K2_UI_PC)
+    if (!IsSandboxPreview() && !IsSandboxDestination())
+#endif
     g_pExoResMan->CleanDirectory(CExoString("GAMEINPROGRESS:"), 0, 0);
     g_pExoInput->CoolDownEvent(INPUTEVENT_GUI_B, 500);
     g_pExoInput->CoolDownEvent(INPUTEVENT_GUI_BACK, 500);

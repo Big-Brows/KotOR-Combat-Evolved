@@ -160,6 +160,9 @@ void CSWGuiInGameOptKeyMappings::FillListWithEvents()
         if (pButton != 0)
             m_aOptions.Add(pButton);
     }
+#if KOTOR1 && defined(K2_UI_PC)
+    m_aOptions.Add(CreateOption(INPUTEVENT_SWITCH_STANCE, pTemplate, 0));
+#endif
 }
 
 void CSWGuiInGameOptKeyMappings::FillListBox(int nPage)
@@ -307,6 +310,17 @@ void CSWGuiInGameOptKeyMappings::HandleInputEvent(int type, int val)
     // K1 handles only the close keys, without the defaults key or the filter cycling.
     if (val != 0) {
         switch (type) {
+#ifdef K2_UI_PC
+        case INPUTEVENT_MOUSE_MIDDLE:
+            if (m_bCapturing && m_pCaptureEvent &&
+                m_pCaptureEvent->m_nActionId == INPUTEVENT_SWITCH_STANCE) {
+                m_pCaptureEvent->UpdateEvent(STANCE_BINDING_MIDDLE_MOUSE);
+                SetCaptureEvent(0);
+                m_pGuiManager->PlayGuiSound(GUISOUND_CLICKED_DEFAULT);
+                return;
+            }
+            break;
+#endif
         case INPUTEVENT_GUI_B:
         case INPUTEVENT_GUI_BACK:
             SetCaptureKeyboardMode(0);
@@ -366,17 +380,24 @@ CSWGuiKeyMapButton* CSWGuiInGameOptKeyMappings::CreateOption(int nActionId, CSWG
 
     CExoString sActionName = pButton->GetActionId(nActionId, nEventClass);
 
-    // nReMappable and nForceDisplay are filled in by the 2DA lookups below.
-    int nReMappable;
-    int nForceDisplay;
+    int nReMappable = 0;
+    int nForceDisplay = 0;
     int nDisabled = 0;
     int nSortPos = -1;
-    g_pRules->m_p2DArrays->m_pKeymap->GetINTEntry(sActionName, CExoString("ReMappable"),
+#if KOTOR1 && defined(K2_UI_PC)
+    if (nActionId == INPUTEVENT_SWITCH_STANCE) {
+        nReMappable = 1;
+        nSortPos = INPUTEVENT_SWITCH_STANCE;
+    } else
+#endif
+    {
+        g_pRules->m_p2DArrays->m_pKeymap->GetINTEntry(sActionName, CExoString("ReMappable"),
                                                    &nReMappable);
-    g_pRules->m_p2DArrays->m_pKeymap->GetINTEntry(sActionName, CExoString("ForceDisplay"),
+        g_pRules->m_p2DArrays->m_pKeymap->GetINTEntry(sActionName, CExoString("ForceDisplay"),
                                                    &nForceDisplay);
-    g_pRules->m_p2DArrays->m_pKeymap->GetINTEntry(sActionName, CExoString("Disabled"), &nDisabled);
-    g_pRules->m_p2DArrays->m_pKeymap->GetINTEntry(sActionName, CExoString("SortPos"), &nSortPos);
+        g_pRules->m_p2DArrays->m_pKeymap->GetINTEntry(sActionName, CExoString("Disabled"), &nDisabled);
+        g_pRules->m_p2DArrays->m_pKeymap->GetINTEntry(sActionName, CExoString("SortPos"), &nSortPos);
+    }
 
     pButton->m_nSortPos = nSortPos;
 
@@ -434,6 +455,27 @@ CExoString CSWGuiKeyMapButton::GetActionId(int nActionId, int nEventClass)
 
 void CSWGuiKeyMapButton::SetDescription(const CExoString& sActionName)
 {
+#if KOTOR1 && defined(K2_UI_PC)
+    if (m_nActionId == INPUTEVENT_SWITCH_STANCE) {
+        m_nPage = CSWGuiInGameOptKeyMappings::FILTER_GAME;
+        m_nInputClassMask = IC_PC | IC_FREELOOK;
+        m_text.m_params.SetText(CExoString("Switch Stance"));
+        if (!m_bChanged) {
+            const auto* event = static_cast<CExoInputEventDesc*>(g_pExoInput->GetEvent(m_nActionId, -1));
+            m_nDefaultKey = event ? event->m_nKeyCode : STANCE_BINDING_MIDDLE_MOUSE;
+        }
+        const int key = m_bChanged ? m_nKeyCode : m_nDefaultKey;
+        CExoString label;
+        if (key == STANCE_BINDING_MIDDLE_MOUSE)
+            label = CExoString("Middle Mouse");
+        else if (key == 0)
+            label = g_pTlkTable->GetSimpleString(STRREF_NONE_SET);
+        else
+            label = g_pAppManager->m_pClientExoApp->GetDisplayCharacterForKey(key);
+        m_btnKey.m_text.m_params.SetText(label);
+        return;
+    }
+#endif
     uint64_t nActionStrRef;
     g_pRules->m_p2DArrays->m_pKeymap->GetINTEntry(sActionName, CExoString("ActionStrRef"),
                                                    reinterpret_cast<int*>(&nActionStrRef));
@@ -507,6 +549,10 @@ void CSWGuiKeyMapButton::SetEvents()
 int CSWGuiInGameOptKeyMappings::UpdateEvent(int nActionId, int nEventClass, unsigned int nKeyCode,
                                             unsigned int nInputClassMask)
 {
+#if KOTOR1 && defined(K2_UI_PC)
+    if (nActionId == INPUTEVENT_SWITCH_STANCE && nKeyCode == STANCE_BINDING_MIDDLE_MOUSE)
+        return CSWGuiKeyMapButton::KEY_GOOD;
+#endif
     CExoString sKey;
     sKey.Format(const_cast<char*>("KEY%d"), nKeyCode - CExoInput::KEYBOARD_START);
 
@@ -605,18 +651,23 @@ void CSWGuiKeyMapButton::ResetToDefault()
     C2DA* pKeymap = g_pRules->m_p2DArrays->m_pKeymap;
 
     int nDefaultKey;
-    if (pKeymap->GetINTEntry(GetActionId(m_nActionId, m_nEventClass), CExoString("Language0"),
-                             &nDefaultKey) != 0) {
-#if KOTOR1
-        // K1 forces the default back to Left Alt.
-        if (m_nActionId == INPUTEVENT_LEFT_LOOKABOUT)
-            nDefaultKey = CExoInput::KEYBOARD_LEFTALT;
+#if KOTOR1 && defined(K2_UI_PC)
+    if (m_nActionId == INPUTEVENT_SWITCH_STANCE)
+        nDefaultKey = STANCE_BINDING_MIDDLE_MOUSE;
+    else
 #endif
-        m_bChanged = (m_nDefaultKey != nDefaultKey);
-        m_nKeyCode = nDefaultKey;
-        SetDescription(GetActionId(m_nActionId, m_nEventClass));
-        UpdateColor();
-    }
+    if (pKeymap->GetINTEntry(GetActionId(m_nActionId, m_nEventClass), CExoString("Language0"),
+                             &nDefaultKey) == 0)
+        return;
+#if KOTOR1
+    // K1 forces the default back to Left Alt.
+    if (m_nActionId == INPUTEVENT_LEFT_LOOKABOUT)
+        nDefaultKey = CExoInput::KEYBOARD_LEFTALT;
+#endif
+    m_bChanged = (m_nDefaultKey != nDefaultKey);
+    m_nKeyCode = nDefaultKey;
+    SetDescription(GetActionId(m_nActionId, m_nEventClass));
+    UpdateColor();
 }
 
 void CSWGuiKeyMapButton::PostChangeToEvent()

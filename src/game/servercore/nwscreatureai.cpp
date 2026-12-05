@@ -4200,7 +4200,16 @@ int CSWSCreature::WalkUpdateLocation_QuickWalk(int bRestartTimer)
             float fdx = pTarget->m_position.x - m_pPathfindInfo->m_vWalkDestination.x;
             float fdy = pTarget->m_position.y - m_pPathfindInfo->m_vWalkDestination.y;
             float fdz = pTarget->m_position.z - m_pPathfindInfo->m_vWalkDestination.z;
-            if (fdx * fdx + fdy * fdy + fdz * fdz >= 4.0f) {
+            bool replot = fdx * fdx + fdy * fdy + fdz * fdz >= 4.0f;
+#if KOTOR1 && defined(K2_UI_PC)
+            // Keep moving along a useful path when the target runs straight
+            // ahead. Replot immediately when they veer or the path ends.
+            if (replot && nResult == 0 && K1EngageFastSandboxCreature(m_objectId)) {
+                const Vector shift(fdx, fdy, 0.f);
+                replot = dot(vFacing, shift) < .9f * magnitude(shift);
+            }
+#endif
+            if (replot) {
                 m_nMoveState = -1;
                 m_pPathfindInfo->m_vWalkDestination.x = pTarget->m_position.x;
                 m_pPathfindInfo->m_vWalkDestination.y = pTarget->m_position.y;
@@ -4944,6 +4953,10 @@ int CSWSCreature::AIActionStanceMeditative(CSWSObjectActionNode* pNode)
 int CSWSCreature::AIActionPartyFollowLeader(CSWSObjectActionNode* pNode)
 {
     K2_UNUSED(pNode);
+#if KOTOR1 && defined(K2_UI_PC)
+    if (m_bInParty && K1EngageEnemyMovementOwned(m_objectId))
+        return ACTION_COMPLETE;
+#endif
 #if KOTOR1  // K1: GetIsPCDying() / GetDeadTemp(); the leader is the server's player creature.
     if (m_bInParty == 0 || m_pFollowInfo == 0 || GetDead() == 1 || GetIsPCDying() == 1 ||
         GetDeadTemp() == 1 || m_pPathfindInfo == 0 || !(m_nAIState & AI_STATE_MOBILE)) {

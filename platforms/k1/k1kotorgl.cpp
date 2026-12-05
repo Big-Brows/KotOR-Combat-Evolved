@@ -512,6 +512,51 @@ int s_nCameraSerial = 1;
 
 std::map<unsigned int, KotorProgram*> s_Programs;   // keyed by ProgramType::m_nFlags
 KotorProgram* s_pCurrent;
+bool s_drawingGlyphs = false;
+
+unsigned int CreateGlyphProgram()
+{
+    const char* vertex = R"(
+        varying vec2 glyphUV;
+        varying vec4 glyphColor;
+        void main() {
+            gl_Position = ftransform();
+            glyphUV = gl_MultiTexCoord0.xy;
+            glyphColor = gl_Color;
+        }
+    )";
+    const char* fragment = R"(
+        uniform sampler2D glyphAtlas;
+        varying vec2 glyphUV;
+        varying vec4 glyphColor;
+        void main() {
+            vec4 sampleColor = texture2D(glyphAtlas, glyphUV);
+            float coverage = sampleColor.a;
+            // Increase edge contrast without clipping thin or partially covered strokes.
+            coverage += 0.9 * coverage * (1.0 - coverage) * (2.0 * coverage - 1.0);
+            gl_FragColor = vec4(sampleColor.rgb, coverage) * glyphColor;
+        }
+    )";
+    const unsigned int vs = CompileShader("glyph vertex", "", GL_VERTEX_SHADER, vertex);
+    const unsigned int fs = CompileShader("glyph fragment", "", GL_FRAGMENT_SHADER, fragment);
+    unsigned int program = 0;
+    if (vs && fs) {
+        program = k2gl::glCreateProgram();
+        k2gl::glAttachShader(program, vs);
+        k2gl::glAttachShader(program, fs);
+        k2gl::glLinkProgram(program);
+        int linked = 0;
+        k2gl::glGetProgramiv(program, GL_LINK_STATUS, &linked);
+        if (!linked) {
+            k2gl::glDeleteProgram(program);
+            program = 0;
+        }
+    }
+    if (vs) k2gl::glDeleteShader(vs);
+    if (fs) k2gl::glDeleteShader(fs);
+    fprintf(stderr, "k1: glyph sharpening shader %s\n", program ? "ready" : "unavailable");
+    return program;
+}
 
 // Texturing has to be reset before a draw with no KotorProgram: the engine leaves units 1..3 enabled
 // after its multi-texture meshes (and a cube map enabled on unit 0), and desktop GL / gl4es would
@@ -539,6 +584,8 @@ void SetupFixedFunctionUnits()
 // GlesKotorSetupShader.
 void SetupShader()
 {
+    if (s_drawingGlyphs)
+        return;
     KotorProgram* p = s_pCurrent;
     if (!p) {
         SetupFixedFunctionUnits();
@@ -578,6 +625,27 @@ void SetupShader()
 } // namespace
 
 extern "C" {
+
+int k1host_begin_glyph_draw()
+{
+    static const unsigned int program = CreateGlyphProgram();
+    if (!program)
+        return -1;
+
+    int previousProgram = 0;
+    k2gl::glGetIntegerv(GL_CURRENT_PROGRAM, &previousProgram);
+    k2gl::glUseProgram(program); // The sampler's initial uniform value selects texture unit 0.
+    s_drawingGlyphs = true;
+    return previousProgram;
+}
+
+void k1host_end_glyph_draw(int previousProgram)
+{
+    if (previousProgram < 0)
+        return;
+    k2gl::glUseProgram(static_cast<unsigned int>(previousProgram));
+    s_drawingGlyphs = false;
+}
 
 // The HUD's nested preview must restore both the GL program and its host owner.
 void* k1host_save_preview_program() { return s_pCurrent; }

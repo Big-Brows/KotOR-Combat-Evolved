@@ -1,5 +1,3 @@
-// Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-// Updated for KotOR:CE v0.2 on 2026-11-24; see docs/LOCAL_CHANGES.md.
 // k1sdl.cpp -- what Aspyr's SDL fork did for KOTOR 1 that stock SDL2 does not (K2P_GAME=k1).
 //
 // K1's SDL_main (src/port/Mac/MacMain.cpp) owns the window: it asks for a GLES 2 context with a 565
@@ -24,6 +22,7 @@
 //   * both: Android_Window is the window SDL_main created.
 //   * both: Advanced Graphics' framerate lock, g_bFrameRateLocked. SDL_main reads it (MacMain.cpp):
 //     on, 60 fps, the default; off, no cap.
+#include "port/k1modern.h"
 #include <stdint.h>
 #include "port/k1engage.h"
 #include <SDL.h>
@@ -287,11 +286,19 @@ int KeyWatch(void*, SDL_Event* e)
     // Release custom movement/guard as well as the native keyboard state.
     if(e->type==SDL_WINDOWEVENT && e->window.event==SDL_WINDOWEVENT_FOCUS_LOST) {
         K1EngageReleaseHeldInput();
+        K1ModernWalkKey(false);
+        K1ModernLateralKey(0, false);
     }
-    if(e->type==SDL_MOUSEBUTTONDOWN && e->button.button==SDL_BUTTON_MIDDLE)
-        K1EngageCycleStance();
-    if((e->type==SDL_KEYDOWN&&!e->key.repeat)||e->type==SDL_KEYUP)
-        K1EngageKey(int(e->key.keysym.scancode),e->type==SDL_KEYDOWN);
+    if (e->type == SDL_MOUSEMOTION)
+        K1ModernMouseDelta(e->motion.xrel, e->motion.yrel);
+    if ((e->type == SDL_KEYDOWN && !e->key.repeat) || e->type == SDL_KEYUP) {
+        K1EngageKey(int(e->key.keysym.scancode), e->type == SDL_KEYDOWN);
+        if (e->key.keysym.scancode == SDL_SCANCODE_LSHIFT || e->key.keysym.scancode == SDL_SCANCODE_RSHIFT)
+            K1ModernWalkKey(e->type == SDL_KEYDOWN);
+        if (e->key.keysym.scancode == SDL_SCANCODE_A || e->key.keysym.scancode == SDL_SCANCODE_D)
+            K1ModernLateralKey(e->key.keysym.scancode == SDL_SCANCODE_A ? -1 : 1,
+                               e->type == SDL_KEYDOWN);
+    }
 #endif
     if ((e->type == SDL_KEYDOWN && !e->key.repeat) || e->type == SDL_KEYUP) {
         if (unsigned char nDik = k2shim_dik_from_scancode(e->key.keysym.scancode)) {

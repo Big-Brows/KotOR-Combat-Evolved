@@ -1,6 +1,7 @@
 // The GUI manager, its panels and the GUI rectangle type. All four classes share one translation
 // unit because ~CSWGuiPanel calls CSWGuiManager::PanelExists and GetPosInPanelList.
 
+#include "port/k1modern.h"
 #include "k2stdint.h"
 #include "port/sdlapi.h"
 #include "port/Mac/MacMain.h"
@@ -2151,11 +2152,31 @@ static void CursorArtProbe(CSWGuiManager* manager,int size);
 static void DrawPcCursor(CSWGuiManager* pMan, int nSize)
 {
     extern int g_bMouseCameraRotateToggle;
-    if (g_bMouseCameraRotateToggle)
+    bool centered = false;
+#if KOTOR1 && defined(K2_UI_PC)
+    centered = K1ModernExploring();
+#endif
+    if (g_bMouseCameraRotateToggle && !centered)
         return;
     static CAurGUIImageInternal* s_pCursor;
     static CResRef s_cursorRes;
     CResRef resource=pMan->m_mouseCursorRes;
+    CSWGuiExtent marker;
+#if KOTOR1 && defined(K2_UI_PC)
+    if (centered) {
+        const int icon = K1ModernCursor();
+        if (icon == MOUSECURSOR_DEFAULT || icon == MOUSECURSOR_INVALID)
+            return;
+        auto* hud = g_pAppManager->m_pClientExoApp->GetInGameGui()->m_pMainInterface;
+        if (!hud || !hud->m_lblTargetIndicator.m_tail.bVisible)
+            return;
+        marker = hud->m_lblTargetIndicator.m_extent;
+        nSize = std::min(nSize, marker.w / 2);
+        if (nSize < 16)
+            return;
+        resource = CResRef(g_asMouseCursorNames[icon]);
+    }
+#endif
     int width=32,height=32,hotX=0,hotY=0;
     bool nativeArt=false;
 #if KOTOR1
@@ -2181,7 +2202,10 @@ static void DrawPcCursor(CSWGuiManager* pMan, int nSize)
     }
     int nX = pMan->m_currentMousePos.x;
     int nY = pMan->m_currentMousePos.y;
-    if(nativeArt) {
+    if (centered) {
+        nX = marker.x + marker.w / 2 - (nativeArt ? width * nSize / 64 : nSize / 2);
+        nY = marker.y + marker.h / 2 - (nativeArt ? height * nSize / 64 : nSize / 2);
+    } else if(nativeArt) {
         nX-=hotX*nSize/32;nY-=hotY*nSize/32;
     } else if (pMan->m_nMouseStateFlags & 4)   // missing PC art retains the software fallback
     {
@@ -2345,7 +2369,11 @@ void CSWGuiManager::Draw(float fDelta)
     }
 
 #ifndef K2_UI_TOUCH
-    if (m_pSoftwareMouse)
+    if (m_pSoftwareMouse
+#if KOTOR1 && defined(K2_UI_PC)
+        || K1ModernExploring()
+#endif
+    )
     {
         // The cursor art is 32 pixels; on a high-density display that is 32 x the back-buffer
         // pixels per window point, and at least 32 per 1080 lines of the screen.

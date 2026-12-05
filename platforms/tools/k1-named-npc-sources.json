@@ -1,0 +1,357 @@
+{
+  "Shasa": {
+    "faction": "Selkath",
+    "sources": ["manm27aa_s/man27_shasa"]
+  },
+  "Ithorak": {
+    "faction": "Selkath",
+    "sources": ["manm26ad_s/ithorak"]
+  },
+  "Bendak Starkiller": {
+    "faction": "Taris Arena",
+    "sources": [
+      "tar_m02ae_s/tar02_bendak021"
+    ]
+  },
+  "Brejik": {
+    "faction": "Black Vulkar",
+    "sources": [
+      "tar_m03af_s/tar03_brejik031"
+    ]
+  },
+  "Calo Nord": {
+    "faction": "Bounty Hunter",
+    "sources": [
+      "kas_m24aa_s/kas_calo",
+      "korr_m36aa_s/kor_calo",
+      "manm28aa_s/n_calonord001",
+      "tar_m08aa_s/tar08_calo082",
+      "tat_m18ac_s/bp_calo_ambush_2"
+    ]
+  },
+  "Davik Kang": {
+    "faction": "Mercenary",
+    "sources": [
+      "tar_m08aa_s/tar08_davik082"
+    ]
+  },
+  "Deadeye Duncan": {
+    "faction": "Taris Arena",
+    "sources": [
+      "tar_m02ae_s/tar02_deadeye022"
+    ]
+  },
+  "Dia": {
+    "faction": "Miscellaneous",
+    "sources": [
+      "tar_m02aa_s/tar02_dia022"
+    ]
+  },
+  "Gadon Thek": {
+    "faction": "Hidden Bek",
+    "sources": [
+      "tar_m11ab_s/tar11_gadon111"
+    ]
+  },
+  "Gerlon Two-Fingers": {
+    "faction": "Taris Arena",
+    "sources": [
+      "tar_m02ae_s/tar02_gerlon021"
+    ]
+  },
+  "Ice": {
+    "faction": "Taris Arena",
+    "sources": [
+      "tar_m02ae_s/tar02_ice021"
+    ]
+  },
+  "Kaeira": {
+    "faction": "Hidden Bek",
+    "sources": [
+      "tar_m11ab_s/tar11_kaeira"
+    ]
+  },
+  "Kandon Ark": {
+    "faction": "Black Vulkar",
+    "sources": [
+      "tar_m10ac_s/tar10_kandona001"
+    ]
+  },
+  "Largo": {
+    "faction": "Miscellaneous",
+    "sources": [
+      "tar_m02ad_s/tar02_scaredm021"
+    ]
+  },
+  "Marl": {
+    "faction": "Taris Arena",
+    "sources": [
+      "tar_m02ae_s/tar02_marl021"
+    ]
+  },
+  "Matrik": {
+    "faction": "Miscellaneous",
+    "sources": [
+      "tar_m03ad_s/tar03_matrik031"
+    ]
+  },
+  "Redros": {
+    "faction": "Black Vulkar",
+    "sources": [
+      "tar_m03af_s/tar03_redros"
+    ]
+  },
+  "Twitch": {
+    "faction": "Taris Arena",
+    "sources": [
+      "tar_m02ae_s/tar02_twitch021"
+    ]
+  },
+  "Zaerdra": {
+    "faction": "Hidden Bek",
+    "sources": [
+      "tar_m11aa_s/tar11_zaerdra111"
+    ]
+  },
+  "Juhani": {
+    "faction": "Jedi",
+    "sources": [
+      "danm14ac_s/dan14_juhani"
+    ]
+  },
+  "Sherruk": {
+    "faction": "Mandalorian",
+    "sources": [
+      "danm14ac_s/dan14_sherruk"
+    ]
+  },
+  "Zuulan Sentar": {
+    "faction": "Genoharadan",
+    "sources": [
+      "danm14ab_s/dan_cut_zuulan"
+    ]
+  },
+  "Chuundar": {
+    "faction": "Wookiee",
+    "sources": [
+      "kas_m23ad_s/kas23_chuunda_01"
+    ]
+  },
+  "Commander Dern": {
+    "faction": "Czerka",
+    "sources": [
+      "kas_m24aa_s/kas24_poffice_01"
+    ]
+  },
+  "Freyyr": {
+    "faction": "Wookiee",
+    "sources": [
+      "kas_m23ad_s/kas23_freyyr_01",
+      "kas_m25aa_s/kas25_freyyr_01"
+    ]
+  },
+  "Gorwooken": {
+    "faction": "Wookiee",
+    "sources": [
+      "kas_m24aa_s/kas24_gorwook_01"
+    ]
+  },
+  "Patrol Captain Dehno": {
+    "faction": "Czerka",
+    "sources": [
+      "kas_m22ab_s/kas22_dehno_01"
+    ]
+  },
+  "Rulan Prolik": {
+    "faction": "Genoharadan",
+    "sources": [
+      "kas_m24aa_s/rulan_jolee"
+    ]
+  },
+  "Hulas": {
+    "faction": "Genoharadan",
+    "sources": [
+      "tat_m18aa_s/n_duros001"
+    ]
+  },
+  "Jagi": {
+    "faction": "Mandalorian",
+    "sources": [
+      "tat_m18aa_s/g_jagi001"
+    ]
+  },
+  "Komad Fortuna": {
+    "faction": "Miscellaneous",
+    "sources": [
+      "tat_m18ac_s/tat18_11komad_01"
+    ]
+  },
+  "Vorn Daasraad": {
+    "faction": "Genoharadan",
+    "sources": [
+      "tat_m18ab_s/vorn"
+    ]
+  },
+  "Vek": {
+    "faction": "Genoharadan",
+    "sources": [
+      "manm26ad_s/vek"
+    ]
+  },
+  "Belaya": {
+    "faction": "Jedi",
+    "sources": [
+      "korr_m33ab_s/kor33b_belaya"
+    ]
+  },
+  "Dak Vesser": {
+    "faction": "Sith",
+    "sources": [
+      "korr_m33aa_s/kor33a_dakvesser",
+      "korr_m36aa_s/kor36_dakvesser"
+    ]
+  },
+  "Dustil Onasi": {
+    "faction": "Sith",
+    "sources": [
+      "korr_m35aa_s/kor35_dustil"
+    ]
+  },
+  "Jorak Uln": {
+    "faction": "Sith",
+    "sources": [
+      "korr_m38ab_s/kor38b_jorakuln"
+    ]
+  },
+  "Kel Algwinn": {
+    "faction": "Sith",
+    "sources": [
+      "korr_m35aa_s/kor35_kelalgwinn"
+    ]
+  },
+  "Lashowe": {
+    "faction": "Sith",
+    "sources": [
+      "korr_m35aa_s/kor35_lashowe",
+      "korr_m36aa_s/kor36_lashowe"
+    ]
+  },
+  "Mekel": {
+    "faction": "Sith",
+    "sources": [
+      "korr_m35aa_s/kor35_mekel",
+      "korr_m38ab_s/kor38b_mekel"
+    ]
+  },
+  "Shaardan": {
+    "faction": "Sith",
+    "sources": [
+      "korr_m35aa_s/kor35_shaardan",
+      "korr_m37aa_s/kor37_shaardan"
+    ]
+  },
+  "Spirit of Ajunta Pall": {
+    "faction": "Sith",
+    "sources": [
+      "korr_m37aa_s/kor37_freedon"
+    ]
+  },
+  "Thalia May": {
+    "faction": "Sith",
+    "sources": [
+      "korr_m34aa_s/kor34_thaliamay"
+    ]
+  },
+  "Uthar Wynn": {
+    "faction": "Sith",
+    "sources": [
+      "korr_m39aa_s/kor39_utharwynn"
+    ]
+  },
+  "Yuthura Ban": {
+    "faction": "Sith",
+    "sources": [
+      "korr_m39aa_s/kor39_yuthura"
+    ]
+  },
+  "Darth Bandon": {
+    "faction": "Sith",
+    "sources": [
+      "end_m01aa_s/g_bandon001",
+      "kas_m24aa_s/kas_bandon",
+      "korr_m36aa_s/kor_bandon",
+      "manm28aa_s/g_bandon001",
+      "tat_m18ac_s/tat_bandon"
+    ]
+  },
+  "Darth Malak": {
+    "faction": "Sith",
+    "sources": [
+      "lev_m40ac_s/lev40_darthmala2",
+      "lev_m40ac_s/lev40_darthmalak",
+      "sta_m45ad_s/sta_45darthmalak"
+    ]
+  },
+  "Saul Karath": {
+    "faction": "Sith",
+    "sources": [
+      "lev_m40ad_s/lev40_saulbridge"
+    ]
+  },
+  "Light Side Bastila": {
+    "faction": "Jedi",
+    "sources": [
+      "sta_m45aa_s/sta_bastila"
+    ]
+  },
+  "Dark Side Bastila": {
+    "faction": "Sith",
+    "sources": [
+      "unk_m44ac_s/unk44_evilbast"
+    ]
+  },
+  "Keeper Orsaa": {
+    "faction": "Rakata",
+    "sources": [
+      "unk_m42aa_s/n_rakata005"
+    ]
+  },
+  "Loremaster Gjarshi": {
+    "faction": "Rakata",
+    "sources": [
+      "unk_m43aa_s/unk43_rakstory"
+    ]
+  },
+  "Luo": {
+    "faction": "Rakata",
+    "sources": [
+      "unk_m43aa_s/unk41_rakfan"
+    ]
+  },
+  "Researcher Ll'awa": {
+    "faction": "Rakata",
+    "sources": [
+      "unk_m42aa_s/unk42_rakbreed01"
+    ]
+  },
+  "The One": {
+    "faction": "Rakata",
+    "sources": [
+      "unk_m43aa_s/unk43_theone"
+    ]
+  },
+  "Warleader Garn": {
+    "faction": "Rakata",
+    "sources": [
+      "unk_m41ac_s/unk41_rakplot"
+    ]
+  },
+  "Xor": {
+    "faction": "Thugs",
+    "sources": [
+      "kas_m22aa_s/kas_xor1",
+      "korr_m33aa_s/kas_xor1",
+      "manm26ad_s/kas_xor1"
+    ]
+  }
+}

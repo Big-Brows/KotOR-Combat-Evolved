@@ -1,5 +1,3 @@
-// Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-// Updated for KotOR:CE v0.2 on 2026-11-24; see docs/LOCAL_CHANGES.md.
 #include "k2stdint.h"
 #include "port/k1engage.h"
 #include "port/sdlapi.h"
@@ -88,6 +86,65 @@ void UpdateModsButton(CSWGuiButton& button);
 extern char g_useModFolder;
 
 typedef void (CSWGuiObject::*CSWGuiEventHandler)(CSWGuiControl*);
+
+#if KOTOR1 && defined(K2_UI_PC)
+#include "AURORA/aurgui.h"
+#include "k1sandboxstartmenu.h"
+#include "k1sandboxitemmenu.h"
+
+void K1MainMenuBackdrop::Draw(float f)
+{
+    auto* image = m_border.m_pFillImage;
+    const int shift = m_tail.m_nUserData;
+    if (!image || shift <= 0 || m_border.m_params.m_fillImage != CResRef("lbl_mmenubut")) {
+        CSWGuiLabel::Draw(f);
+        return;
+    }
+
+    // Insert a strip where the stock atlas has straight sides. This moves the
+    // tapered end of the frame down by one row so it can close around Quit.
+    constexpr float middleTop = 52.0f / 128.0f;
+    constexpr float middleBottom = 77.0f / 128.0f;
+    constexpr float lastStripTop = 102.0f / 128.0f;
+    constexpr float innerLeft = 27.0f / 256.0f;
+    constexpr float innerRight = 231.0f / 256.0f;
+    const auto& rect = m_border.m_extent;
+    const int middleY = int(rect.h * middleTop + 0.5f);
+    const int lastY = int(rect.h * lastStripTop + 0.5f);
+    const int leftWidth = int(rect.w * innerLeft + 0.5f);
+    const int rightX = int(rect.w * innerRight + 0.5f);
+    const int verticalInset = std::max(1, int(shift / 36.0f + 0.5f));
+    const auto& color = reinterpret_cast<const Vector&>(m_border.m_params.m_color);
+    const float alpha = m_border.m_params.m_fAlpha;
+    image->DrawSlice(rect.x, rect.y, rect.w, middleY, 0, 0, 1, middleTop, color, alpha);
+    image->DrawSlice(rect.x, rect.y + middleY, rect.w, shift,
+                     0, middleTop, 1, middleBottom, color, alpha);
+    image->DrawSlice(rect.x, rect.y + middleY + shift, rect.w, lastY - middleY,
+                     0, middleTop, 1, lastStripTop, color, alpha);
+
+    // Draw the two sides at full size and keep the smaller fill inside them.
+    const int quitY = rect.y + lastY + shift;
+    const int quitHeight = rect.h - lastY;
+    image->DrawSlice(rect.x, quitY, leftWidth, quitHeight,
+                     0, lastStripTop, innerLeft, 1, color, alpha);
+    image->DrawSlice(rect.x + rightX, quitY, rect.w - rightX, quitHeight,
+                     innerRight, lastStripTop, 1, 1, color, alpha);
+    image->DrawSlice(rect.x + leftWidth, quitY + verticalInset,
+                     rightX - leftWidth, quitHeight - 2 * verticalInset,
+                     innerLeft, lastStripTop, innerRight, 1, color, alpha);
+    CAurGUIImage::FlushBuffer(CAurGUIImage::cm_fAlpha);
+}
+
+void CSWGuiMainMenu::OnSandboxPicked(CSWGuiControl* pControl)
+{
+    if (!m_bInputReady || !pControl->m_tail.nCurrentEventArg)
+        return;
+    if (std::getenv("K1_SANDBOX_MENU_TEST"))
+        fprintf(stderr, "K1_SANDBOX_MENU opening\n");
+    auto* panel = new K1SandboxStartMenu(m_pGuiManager);
+    m_pGuiManager->AddPanel(panel, 3, 1);
+}
+#endif
 
 #if KOTOR1
 // K1: no More Games, Facebook or registration buttons, and no version label.
@@ -1242,7 +1299,7 @@ void CSWGuiMainMenu::HandleInputEvent(int type, int val)
     // The PC layout has no Continue control. The opt-in fixture uses the existing
     // save loading service with the explicit cloned fixture, so a test autosave cannot
     // silently change the next run's character, inventory or starting conditions.
-    if ((getenv("K1_ENGAGE_INTEGRATION") || getenv("K1_ENGAGE_ARENA") || (getenv("K1_ENGAGE_STORY") && getenv("K1_ENGAGE_NPC_POLICY_TEST"))) && type==INPUTEVENT_GUI_A && val && m_bInputReady) {
+    if ((getenv("K1_STORY_FADE_TEST") || getenv("K1_STORY_ARENA_TEST") || getenv("K1_ENGAGE_INTEGRATION") || getenv("K1_ENGAGE_ARENA") || (getenv("K1_ENGAGE_STORY") && getenv("K1_ENGAGE_NPC_POLICY_TEST"))) && type==INPUTEVENT_GUI_A && val && m_bInputReady) {
         fprintf(stderr,"K1_ENGAGE_FIXTURE load_explicit_isolated_save\n");
         LoadGameName(m_pGuiManager,CExoString("000003 - Game2"));
         m_stateFlags=(m_stateFlags & ~PANEL_REMOVE_STATE_MASK)|PANEL_REMOVE_AND_DELETE;
@@ -1488,10 +1545,42 @@ void CSWGuiMainMenu::LoadFromLayout(CSWGuiManager* pGuiManager)
     InitControl(m_lblNewContent, CExoString("LBL_NEWCONTENT"), 1, 1, 0, 0, 0);
     InitControl(m_lblGameLogo, CExoString("LBL_GAMELOGO"), 1, 1, 0, 0, 0);
     InitControl(m_lblMenuBG, CExoString("LBL_MENUBG"), 1, 1, 0, 0, 0);
+#ifdef K2_UI_PC
+    // Load the same layout entry as Movies so its font is sized through the native path.
+    auto& sandbox = m_btnReserved1;
+    InitControl(sandbox, CExoString("BTN_MOVIES"), 0, 1, 0, 0, 0);
+    sandbox.m_tail.nControlId = -1;
+    sandbox.m_text.m_params.SetText(CExoString("Sandbox"));
+#endif
     StopLoadFromLayout();
+#ifdef K2_UI_PC
+    AddControl(&sandbox);
+#endif
 
     // The panel is in 1024x768 units; scale them to the screen height (the draw centres it).
     ScaleExtentForResolution();
+#ifdef K2_UI_PC
+    sandbox.AddEvent(INPUTEVENT_GUI_A, this, static_cast<CSWGuiEventHandler>(&CSWGuiMainMenu::OnSandboxPicked));
+
+    // Keep New Game and Load Game in place and reserve the old Movies slot for Sandbox.
+    const int rowPitch = m_btnMovies.m_extent.y - m_btnLoadGame.m_extent.y;
+    m_lblMenuBG.m_tail.m_nUserData = rowPitch;
+    for (auto* button : {&m_btnMovies, &m_btnOptions, &m_btnExit}) {
+        auto extent = button->m_extent;
+        extent.y += rowPitch;
+        button->SetExtent(extent);
+    }
+    if (std::getenv("K1_SANDBOX_MENU_TEST")) {
+        for (auto* button : {&m_btnNewGame, &m_btnLoadGame, &sandbox, &m_btnMovies, &m_btnOptions, &m_btnExit})
+            fprintf(stderr, "K1_SANDBOX_MENU label=%s y=%d size=%dx%d text_height=%d ideal_height=%d font_pixels=%d\n",
+                    button->m_text.m_params.m_sText.CStr(), button->m_extent.y,
+                    button->m_extent.w, button->m_extent.h,
+                    button->m_text.m_extent.h, button->m_text.GetIdealHeight(),
+                    button->m_text.m_pString ? button->m_text.m_pString->GetFontPixelHeight() : 0);
+        fprintf(stderr, "K1_SANDBOX_MENU backdrop_y=%d backdrop_height=%d quit_offset=%d\n",
+                m_lblMenuBG.m_extent.y, m_lblMenuBG.m_extent.h, rowPitch);
+    }
+#endif
 }
 #else
 // K1 (touch): one "mainmenu" layout, with BTN_EXIT as the store link ("Find More Games"). The
@@ -1798,6 +1887,9 @@ void CSWGuiMainMenu::LoadFromLayout(CSWGuiManager* pGuiManager)
 
 void CSWGuiMainMenu::OnPanelAdded()
 {
+#if KOTOR1 && defined(K2_UI_PC)
+    K1SandboxSaves::UseSandboxSavePath(false);
+#endif
     unsigned long long nFreeBytes;
     g_pExoResMan->GetFreeDiskSpace(CExoString("SAVES:"), &nFreeBytes);
     unsigned long long nFreeKB = nFreeBytes >> 14;
@@ -1855,6 +1947,12 @@ void CSWGuiMainMenu::OnPanelAdded()
         m_btnLoadGame.SetMoveToControl(0, &m_btnNewGame);
         m_btnLoadGame.SetMoveToControl(2, &m_btnMovies);
         m_btnMovies.SetMoveToControl(0, &m_btnLoadGame);
+#ifdef K2_UI_PC
+        m_btnLoadGame.SetMoveToControl(2, &m_btnReserved1);
+        m_btnReserved1.SetMoveToControl(0, &m_btnLoadGame);
+        m_btnReserved1.SetMoveToControl(2, &m_btnMovies);
+        m_btnMovies.SetMoveToControl(0, &m_btnReserved1);
+#endif
         m_btnMovies.SetMoveToControl(2, &m_btnOptions);
         m_btnOptions.SetMoveToControl(0, &m_btnMovies);
         m_btnOptions.SetMoveToControl(2, &m_btnExit);

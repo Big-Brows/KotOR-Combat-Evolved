@@ -1,5 +1,3 @@
-# Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-# Updated for KotOR:CE v0.2 on 2026-11-24; see docs/LOCAL_CHANGES.md.
 # Third-party code the Windows build compiles from source (the macOS and Linux hosts take it from the
 # system): SDL2, FreeType and zlib, all static, so the executable needs no DLL of ours. GL and GLU are
 # Windows' own opengl32 / glu32. The Visual Studio projects the archives ship are deleted on extraction,

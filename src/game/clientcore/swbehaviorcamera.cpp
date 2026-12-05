@@ -1,6 +1,7 @@
 #define K1_AURORA_LIST  // K1's AURORA List layout
 #include "appmanager.h"
 #include "port/k1engage.h"
+#include "port/k1modern.h"
 #include "clientexoapp.h"
 #include "clientoptions.h"
 #include "include/aurbehavior.h"
@@ -613,7 +614,7 @@ int CSWCameraOnAStick::CameraFreeStyleControl(float fDeltaTime)
 int CSWCameraOnAStick::Control(float fParam)
 {
 #if KOTOR1 && defined(K2_UI_PC)
-    if(K1EngageCamera(this)) return 1;
+    if(K1EngageCamera(this) || K1ModernCamera(this)) return 1;
     fParam = K1EngageCameraDelta(fParam);
 #endif
     if (m_bPreserveFraming != 0) {
@@ -1306,6 +1307,7 @@ Vector CSWCameraOnAStick::Control_HitCheckCamera(Vector vNewPosition)
     Vector vOut4;
 
     CHitInfo hitInfo(0, ~CHitInfo::kMaterialTrigger, 0);
+    hitInfo.m_bSkipCameraLightShafts = 1;
     hitInfo.m_bSkipCharactersAndItems = 1;
     hitInfo.m_ignoreList.Add(m_pTargetObject.m_pObject);
 

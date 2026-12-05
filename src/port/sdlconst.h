@@ -67,6 +67,6 @@ enum { SDLK_SCANCODE_MASK = 1 << 30 };
 enum { SDLK_AC_BACK = SDL_SCANCODE_AC_BACK | SDLK_SCANCODE_MASK };
 
 // SDL_MouseButtonEvent::button.
-enum { SDL_BUTTON_LEFT = 1, SDL_BUTTON_RIGHT = 3 };
+enum { SDL_BUTTON_LEFT = 1, SDL_BUTTON_MIDDLE = 2, SDL_BUTTON_RIGHT = 3 };
 
 #endif

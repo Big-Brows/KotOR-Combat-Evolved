@@ -1,4 +1,5 @@
 // Intentional combat tuning; native character stats and quest data stay native.
+#include "k1namednpctuning.h"
 struct NpcCombatSettings {int poise=100,parry=20,stance=0;bool matched=false;};
 NpcCombatSettings NpcHpPolicy(int hp){NpcCombatSettings p;p.poise=hp<50?60:hp<75?80:100;p.parry=hp<50?10:hp<75?15:20;return p;}
 NpcCombatSettings NpcCombatPolicy(CSWSCreature* actor,const char* moduleContext=nullptr) {
@@ -6,6 +7,10 @@ NpcCombatSettings NpcCombatPolicy(CSWSCreature* actor,const char* moduleContext=
     if(!actor || actor==ServerActor())return result;
     const int hp=actor->GetMaxHitPoints(0);
     result=NpcHpPolicy(hp);
+    const auto& named=NamedTuning(actor);
+    if(named.poise>=0)result.poise=named.poise;
+    if(named.parry>=0)result.parry=named.parry;
+    if(named.stance>=0)result.stance=named.stance;
     // Native K1 Gamorrean appearance rows (including the three native variants).
     const int appearance=actor->m_appearance.m_headId;
     if(appearance==68 || appearance==240 || appearance==241 || appearance==242)result.stance=1;

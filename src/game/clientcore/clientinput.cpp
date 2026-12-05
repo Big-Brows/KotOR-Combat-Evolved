@@ -3,6 +3,12 @@
 
 #include "k2stdint.h"
 #include "port/k1engage.h"
+#include "port/k1modern.h"
+#include "port/sdlapi.h"
+#include "port/k2qolapi.h"
+#include "nwsmodule.h"
+#include <cmath>
+#include <atomic>
 #ifdef K2_FIX_ENGINE_BUGS
 #include <cinttypes>
 #endif
@@ -252,17 +258,248 @@ int GetGameobjectHit(CHitInfo& hit, CSWCObject** ppObject)
     return nResult;
 }
 
+#if KOTOR1 && defined(K2_UI_PC)
+extern SDL_Window* Android_Window;
+namespace {
+bool modernExploring = false;
+bool gameplayPointerWasVisible = true;
+bool cameraNeedsForward = false;
+
+void CenterModernPointer(CClientExoAppInternal& client)
+{
+    auto* gui = client.m_pSWGuiManager;
+    const int x = gui->m_nScreenWidth / 2;
+    const int y = gui->m_nScreenHeight / 2;
+    if (gui->m_storedMousePos.x >= 0) {
+        gui->m_storedMousePos.x = x;
+        gui->m_storedMousePos.y = y;
+    }
+    client.RestoreMousePositionTo(x, y);
+    gui->MoveMouseToPosition(x, y);
+    if (Android_Window) {
+        int width = 0, height = 0;
+        SDL_GetWindowSize(Android_Window, &width, &height);
+        if (width > 0 && height > 0)
+            SDL_WarpMouseInWindow(Android_Window, width / 2, height / 2);
+    }
+}
+std::atomic<int> modernDeltaX{0}, modernDeltaY{0};
+std::atomic<bool> modernWalk{false};
+std::atomic<bool> modernLeft{false}, modernRight{false};
+float modernYaw = 0.f, modernPitch = 0.f;
+int modernCursor = MOUSECURSOR_DEFAULT;
+CExoArrayList<CSWGuiInterfaceAction> modernActions;
+unsigned long long modernPressedTarget = OBJECT_INVALID;
+unsigned long long modernSelectedTarget = OBJECT_INVALID;
+}
+
+bool K1ModernExploring() { return modernExploring; }
+int K1ModernCursor() { return modernCursor; }
+void K1ModernMouseDelta(int dx, int dy)
+{
+    modernDeltaX += dx;
+    modernDeltaY += dy;
+}
+void K1ModernWalkKey(bool held) { modernWalk = held; }
+namespace {
+bool walkLatched = false;
+}
+bool K1ToggleWalkActive() { return k1qol_toggle_walk() && walkLatched; }
+bool K1ModernWalkHeld() { return k1qol_toggle_walk() ? walkLatched : modernWalk.load(); }
+void K1ModernLateralKey(int direction, bool held)
+{
+    if (direction <= 0)
+        modernLeft = held;
+    if (direction >= 0)
+        modernRight = held;
+}
+
+bool K1ModernCamera(CSWCameraOnAStick* camera)
+{
+    if (!modernExploring || !camera->m_pTargetObject.m_pObject || !camera->m_pOwner->GetScene())
+        return false;
+    constexpr float halfPi = 1.57079632679f;
+    const Quaternion orbit = Quaternion(Vector(0, 0, 1), modernYaw - halfPi) *
+                             Quaternion(Vector(1, 0, 0), halfPi + modernPitch);
+    const Vector target = camera->GetTargetHeadPosition();
+    if (std::getenv("K1_MODERN_TEST")) {
+        static CSWCameraOnAStick* previous = nullptr;
+        if (previous != camera) {
+            previous = camera;
+            auto* server = g_pAppManager->m_pServerExoApp;
+            auto* module = server->GetModule();
+            const auto stationId = module->FindObjectByTagOrdinal(CExoString("k45_gen_computer"), 0);
+            if (const auto* station = server->GetPlaceableByGameObjectID(stationId))
+                fprintf(stderr, "K1_MODERN_AIM yaw=%g pitch=%g sensitivity=%g pivot=%.3f,%.3f,%.3f station=%.3f,%.3f,%.3f\n",
+                        modernYaw, modernPitch,
+                        .002f * (.5f + g_pAppManager->m_pClientExoApp->GetClientOptions()->m_nMouseSensitivity * .01f),
+                        target.x, target.y, target.z, station->m_position.x, station->m_position.y, station->m_position.z);
+        }
+    }
+    const float distance = std::max(1.f, camera->m_fDist);
+    constexpr float clearance = .18f;
+    const Vector arm = orbit.zdir();
+    const Vector side = orbit.xdir() * clearance;
+    const Vector up = orbit.ydir() * clearance;
+    const Vector offsets[] = {Vector(0, 0, 0), side, -side, up, -up};
+    CHitInfo hit(0, CHitInfo::kMaterialAllButTrigger, 0);
+    hit.m_bSkipCharactersAndItems = 1;
+    hit.m_bSkipFaded = 0;
+    hit.m_bIncludeRoomMeshes = 1;
+    hit.m_bSkipCameraLightShafts = 1;
+    hit.m_bHonorIgnoreHitCheck = 1;
+    hit.m_ignoreList.Add(camera->m_pTargetObject.m_pObject);
+    float safeDistance = distance;
+    for (const Vector& offset : offsets) {
+        Vector impact;
+        hit.ClearOutput();
+        // Keep every probe rooted at the player, inside the doorway. Space
+        // the tips apart to retain clearance around the camera itself.
+        if (camera->m_pOwner->GetScene()->HitCheck(target, target + arm * (distance + clearance) + offset,
+                                                  &impact, &hit)) {
+            const Vector delta = impact - target;
+            const float travel = delta.x * arm.x + delta.y * arm.y + delta.z * arm.z;
+            safeDistance = std::min(safeDistance, std::max(0.f, travel - clearance));
+        }
+    }
+    if (std::getenv("K1_CAMERA_CLEARANCE_TEST")) {
+        static float previousPitch = 10.f;
+        static float previousDistance = -1.f;
+        if (std::abs(previousPitch - modernPitch) > .01f || std::abs(previousDistance - safeDistance) > .01f) {
+            fprintf(stderr, "K1_MODERN_CAMERA pitch=%.3f desired=%.3f resolved=%.3f eyeZ=%.3f\n",
+                    modernPitch, distance, safeDistance, target.z + arm.z * safeDistance);
+            previousPitch = modernPitch;
+            previousDistance = safeDistance;
+        }
+    }
+    const Vector eye = target + arm * safeDistance;
+    camera->m_pOwner->SetPosition(eye);
+    camera->m_pOwner->SetOrientation(orbit);
+    camera->m_qDesiredOrientation = orbit;
+    camera->m_vLastCameraPosition = eye;
+    camera->m_vLastTargetPosition = target;
+    camera->m_fTurn = 0;
+    camera->m_fTiltAccel = 0;
+    return true;
+}
+#endif
+
 // Runs the per-frame input dispatch: input-capture playback, per-event GUI dispatch, the mouse-over
 // hit check, and the player and driving camera control.
 void CClientExoAppInternal::ProcessInput(float fDelta)
 {
 #if KOTOR1 && defined(K2_UI_PC)
+    static bool walkWasDown = false;
+    const bool walkDown = g_pExoInput->PollInput(INPUTEVENT_WALK_MODIFY, INPUTCLASS_GAME) != 0.0f;
+    const bool canToggleWalk = GetModule() && m_inputClass == INPUTCLASS_GAME &&
+        !m_bInputDisabled && !m_bAreaNotReadyToDisplay && m_pInGameGui &&
+        !m_pInGameGui->m_nGlobalDialogState && !m_pInGameGui->m_bInGameMenuShown &&
+        !m_pInGameGui->GetGlobalFadeActive() && !m_pSWGuiManager->m_modalPanels.m_count;
+    if (!k1qol_toggle_walk() || !GetModule())
+        walkLatched = false;
+    else if (canToggleWalk && walkDown && !walkWasDown)
+        walkLatched = !walkLatched;
+    walkWasDown = walkDown;
     K1EngageUpdate(fDelta);
+    if (!m_bAreaNotReadyToDisplay) {
+        extern void K1SandboxSetupStations();
+        K1SandboxSetupStations();
+        if (std::getenv("K1_SANDBOX_DUNE_PROBE")) {
+            extern void K1SandboxProbeDune();
+            K1SandboxProbeDune();
+        }
+    }
 #endif
 #if !KOTOR1
     Vector hitPos = { 0.0f, 0.0f, 0.0f };
 #endif
     unsigned long long nMouseTarget = OBJECT_INVALID;
+
+#if KOTOR1 && defined(K2_UI_PC)
+    auto* module = GetModule();
+    auto* server = g_pAppManager->m_pServerExoApp;
+    auto* player = GetPlayerCreature();
+    auto* actor = player ? player->GetServerCreature() : nullptr;
+    const bool modernEnabled = k1qol_modern_exploration() != 0;
+    const bool dialoguePointer = m_inputClass == INPUTCLASS_DIALOG ||
+        (m_pInGameGui && (m_pInGameGui->m_nGlobalDialogState || m_pInGameGui->m_dialogInputActive));
+    const bool cinematicCamera = dialoguePointer || m_inputClass == INPUTCLASS_MOVIE ||
+        m_pClientOptions->m_nCameraMode == CClientOptions::CAMERA_MODE_DIALOG;
+    if (cinematicCamera && module)
+        cameraNeedsForward = true;
+    else if (!module)
+        cameraNeedsForward = false;
+    const bool modern = modernEnabled && module && module->m_pCamera &&
+        !module->GetMiniGame() && !m_bAreaNotReadyToDisplay && actor && !actor->GetDead() &&
+        !player->m_engagedState && server && !server->GetPauseState(2) &&
+        m_inputClass == INPUTCLASS_GAME && m_pInGameGui && m_pInGameGui->m_pMainInterface &&
+        !m_pInGameGui->m_nGlobalDialogState && !m_pInGameGui->m_bInGameMenuShown &&
+        !m_pInGameGui->GetGlobalFadeActive() && !m_pSWGuiManager->m_modalPanels.m_count &&
+        !K1EngageEngaged() && !K1EngagePlanning() &&
+        m_pClientOptions->m_nCameraMode != CClientOptions::CAMERA_MODE_FREE_LOOK &&
+        m_pClientOptions->m_nCameraMode != CClientOptions::CAMERA_MODE_COMBAT;
+    if (cameraNeedsForward && !cinematicCamera && !modernEnabled &&
+        m_inputClass == INPUTCLASS_GAME && module && module->m_pCamera &&
+        m_pClientOptions->m_nCameraMode == CClientOptions::CAMERA_MODE_ON_A_STICK) {
+        auto* stick=static_cast<CSWCameraOnAStick*>(module->m_pCamera->GetBehavior(BEHAVIOR_CAMERA_ON_A_STICK));
+        if (stick && stick->m_pTargetObject.m_pObject) {
+            stick->Control_SetCameraInintalState();
+            cameraNeedsForward=false;
+        }
+    }
+    if (modern != modernExploring) {
+        modernExploring = modern;
+        modernCursor = MOUSECURSOR_DEFAULT;
+        modernPressedTarget = OBJECT_INVALID;
+        modernSelectedTarget = OBJECT_INVALID;
+        g_bLeftMouseDown = 0;
+        if (modern) {
+            if (cameraNeedsForward) {
+                modernYaw = std::atan2(actor->m_orientation.y, actor->m_orientation.x);
+                modernPitch = 0.f;
+                modernDeltaX = 0;
+                modernDeltaY = 0;
+                cameraNeedsForward = false;
+                if (std::getenv("K1_MODERN_TEST"))
+                    fprintf(stderr, "K1_MODERN_CINEMATIC_RETURN yaw=%g pitch=%g\n", modernYaw, modernPitch);
+            } else {
+                const auto rear = module->m_pCamera->GetOrientation().zdir();
+                modernYaw = std::atan2(-rear.y, -rear.x);
+                modernPitch = std::max(-.85f, std::min(.55f, std::asin(std::max(-1.f, std::min(1.f, -rear.z)))));
+            }
+        }
+        if (modern || (!K1EngageEngaged() && !K1EngagePlanning()))
+            EnableMouseCameraRotateToggle(false, modern ? 1 : 0);
+        if (std::getenv("K1_MODERN_TEST"))
+            fprintf(stderr, "K1_MODERN_CAPTURE active=%d relative=%d\n", modern, SDL_GetRelativeMouseMode());
+    }
+    // Camera handoffs and focus changes can release SDL capture independently
+    // of the gameplay mode. Reacquire it whenever Modern owns exploration.
+    if (modernExploring && !SDL_GetRelativeMouseMode()) {
+        EnableMouseCameraRotateToggle(false, 1);
+        if (std::getenv("K1_MODERN_TEST") && SDL_GetRelativeMouseMode())
+            fprintf(stderr, "K1_MODERN_CAPTURE repaired=1\n");
+    }
+    const char* modernProbe = std::getenv("K1_MODERN_TEST");
+    if (modernProbe && !std::strcmp(modernProbe, "handoff")) {
+        static int phase = 0, frames = 0;
+        if (phase == 0 && modernExploring && ++frames == 30) {
+            const bool entered = K1EngageEnter();
+            fprintf(stderr, "K1_MODERN_HANDOFF enter=%d\n", entered);
+            phase = entered ? 1 : 4;
+            frames = 0;
+        } else if (phase == 1 && !modernExploring && ++frames == 35) {
+            MSG_Mac::CaptureMouse(false);
+            const bool exited = K1EngageTryDisengage();
+            fprintf(stderr, "K1_MODERN_HANDOFF exit=%d\n", exited);
+            phase = exited ? 2 : 4;
+        } else if (phase == 2 && modernExploring) {
+            fprintf(stderr, "K1_MODERN_HANDOFF relative=%d\n", SDL_GetRelativeMouseMode());
+            MSG_Mac::CaptureMouse(false);
+            phase = 3;
+        }
+    }
+#endif
 
     // Consume the free-look latch before the pause gates.
 #if !KOTOR1  // K1 has no free-look latch or input lock-out timer
@@ -288,6 +525,11 @@ void CClientExoAppInternal::ProcessInput(float fDelta)
     if ((pOptions->m_bGameplay1 != 0) && ((m_inputClass & ~1u) != INPUTCLASS_GUI))
         bMouseCamToggle = (nMouseCamRaw == 0);
 
+#if KOTOR1 && defined(K2_UI_PC)
+    if (modernExploring)
+        bMouseCamToggle = 0;
+#endif
+
     // A recorded event stream replaces live input.
     if (g_pAppManager->m_pClientExoApp->GetCaptureEventPlayBack() != 0) {
         PlayBackInputEvents();
@@ -296,6 +538,19 @@ void CClientExoAppInternal::ProcessInput(float fDelta)
 
     // Per-frame mouse delta comes from the pause timer, not the world timer.
     g_pExoInput->UpdateMouseDelta(static_cast<float>(static_cast<int>(m_pPauseTimer->GetSnapshotTimeDifference())) / 1000000.0f);
+
+#if KOTOR1 && defined(K2_UI_PC)
+    const int modernDX = modernDeltaX.exchange(0);
+    const int modernDY = modernDeltaY.exchange(0);
+    if (modernExploring) {
+        const float dx = static_cast<float>(modernDX), dy = static_cast<float>(modernDY);
+        const float sensitivity = .002f * (0.5f + pOptions->m_nMouseSensitivity * .01f);
+        modernYaw = std::remainder(modernYaw - dx * sensitivity, 6.283185307f);
+        modernPitch = std::max(-.85f, std::min(.55f, modernPitch - dy * sensitivity));
+        if ((dx || dy) && std::getenv("K1_MODERN_TEST"))
+            fprintf(stderr, "K1_MODERN_LOOK yaw=%g pitch=%g\n", modernYaw, modernPitch);
+    }
+#endif
 
     // The "107PER" long-perk module forces the event walk and skips the hit check.
     bool b107per = false;
@@ -460,7 +715,11 @@ cursor_hidden:
         } else {
             // An active target-action menu pre-empts the ray-cast.
             CSWGuiControl* pMenuCtrl = m_pSWGuiManager->m_pMouseOverControl;
-            if (pMenuCtrl != 0) {
+            if (pMenuCtrl != 0
+#if KOTOR1 && defined(K2_UI_PC)
+                && !modernExploring
+#endif
+            ) {
                 int nMenuState = static_cast<int>(m_pInGameGui->m_pMainInterface->m_targetActionMenu
                     .IsTargetActionMenuControl(pMenuCtrl));
                 if ((nMenuState & 0xff) != 0) {
@@ -488,6 +747,12 @@ cursor_hidden:
             int nGuiMX = g_pGuiMan->m_currentMousePos.x;
             int nGuiMY = g_pGuiMan->m_currentMousePos.y;
             short nGuiW = g_pGuiMan->m_nScreenHeight;
+#if KOTOR1 && defined(K2_UI_PC)
+            if (modernExploring) {
+                nGuiMX = g_pGuiMan->m_nScreenWidth / 2;
+                nGuiMY = nGuiW / 2;
+            }
+#endif
             EmptyHitcheckIgnoreList();
             AddObjectToHitcheckIgnoreList(m_playerCreatureId);
             CSWCObject* pLeash = 0;
@@ -618,7 +883,11 @@ leash_resolve:
                 // Out of range or under a GUI control, the HUD target is cleared but the leash
                 // still gets the mouse-over.
                 if (!(fFacing >= 0.0f) || fDist2 > fRange ||
-                    m_pSWGuiManager->m_pMouseOverControl != 0)
+                    (m_pSWGuiManager->m_pMouseOverControl != 0
+#if KOTOR1 && defined(K2_UI_PC)
+                     && !modernExploring
+#endif
+                    ))
                     m_pInGameGui->m_pMainInterface->m_mouseOverTargetId = OBJECT_INVALID;
                 else
                     m_pInGameGui->m_pMainInterface->m_mouseOverTargetId = pLeash->m_objectId;
@@ -632,8 +901,8 @@ mouseover_scan:
                 {
                 if (GetModule()->GetMiniGame() == 0 && GetPlayerCreature() != 0) {
                     // Scan the per-frame visible-object table for the best candidate.
-                    float fMouseX = static_cast<float>(g_pGuiMan->m_currentMousePos.x);
-                    float fMouseY = static_cast<float>(g_pGuiMan->m_currentMousePos.y);
+                    float fMouseX = static_cast<float>(nGuiMX);
+                    float fMouseY = static_cast<float>(nGuiMY);
                     CSWCObject* pBest = 0;
                     float fBest = 3.402823466e+38f;
                     CSWCCreature* pPC3 = GetPlayerCreature();
@@ -679,8 +948,16 @@ mouseover_scan:
                     // The best candidate always gets the mouse-over. The HUD target takes its id
                     // only off a GUI control, and on a re-hover of the current target only while
                     // its personal-action menu has entries.
-                    if (pBest != 0 && m_pSWGuiManager->m_pMouseOverControl == 0 &&
-                        (pBest->m_objectId != m_lastTarget ||
+                    if (pBest != 0 && (m_pSWGuiManager->m_pMouseOverControl == 0
+#if KOTOR1 && defined(K2_UI_PC)
+                                      || modernExploring
+#endif
+                        ) &&
+                        (
+#if KOTOR1 && defined(K2_UI_PC)
+                         modernExploring ||
+#endif
+                         pBest->m_objectId != m_lastTarget ||
                          (g_pAppManager->m_pClientExoApp->GetInGameGui()->m_pMainInterface
                               ->m_personalActions[0].m_count >= 1 &&
                           g_pAppManager->m_pClientExoApp->GetInGameGui()->m_pMainInterface
@@ -716,6 +993,13 @@ mouse_over_joint:
         }
         m_pSWGuiManager->m_pMouseOverControl = 0;
     }
+
+#if KOTOR1 && defined(K2_UI_PC)
+    if (modernExploring && modernSelectedTarget != m_lastTarget) {
+        modernSelectedTarget = OBJECT_INVALID;
+        modernCursor = MOUSECURSOR_DEFAULT;
+    }
+#endif
 
     // Log the player position to the capture log with a control-frame marker.
     CExoString sLog;
@@ -829,10 +1113,18 @@ mouse_over_joint:
                     if (fCamAxisX > 1.0f) fCamAxisX = 1.0f;
                 }
                 int nRotate = g_bMouseCameraRotateToggle;
+#if defined(K2_UI_PC)
+                if (modernExploring && (modernLeft || modernRight))
+                    fCamAxisY = float(int(modernRight.load()) - int(modernLeft.load()));
+#endif
                 if (g_pAppManager->m_pClientExoApp->GetClientOptions()->m_bGameplay1 != 0)
                     nRotate = (nRotate == 0);
                 // With both buttons held, walk forward unless the stick already pushes forward.
-                float fInit = (nRotate != 0 && g_bLeftMouseDown != 0 && fCamAxisX <= 0.0f) ? -1.0f
+                float fInit = (nRotate != 0 && g_bLeftMouseDown != 0 && fCamAxisX <= 0.0f
+#if KOTOR1 && defined(K2_UI_PC)
+                               && !modernExploring
+#endif
+                               ) ? -1.0f
                                                                                          : fCamAxisX;
                 float fSens = static_cast<float>(g_pAppManager->m_pClientExoApp->GetClientOptions()->m_nMouseSensitivity);
                 float fIos = GetIosControl(true, (fSens / 100.0f) * -110.0f + 150.0f, 0.3f - (fSens / 100.0f) * 0.3f);
@@ -863,7 +1155,7 @@ mouse_over_joint:
                 float fWalk = static_cast<float>(g_pExoInput->PollInput(INPUTEVENT_WALK_MODIFY, INPUTCLASS_GAME));
                 if (fWalk == 0.0f
 #if KOTOR1 && defined(K2_UI_PC)
-                    && !K1EngageForceWalk()
+                    && !K1EngageForceWalk() && !(modernExploring && K1ModernWalkHeld())
 #endif
                     )
                     m_pPlayerControl->SetPlayerWalking(0);
@@ -1269,6 +1561,34 @@ mouse_over_joint:
     }
 
 process_input_end:
+#if KOTOR1 && defined(K2_UI_PC)
+    {
+        auto* activeServer = g_pAppManager->m_pServerExoApp;
+        const int panelCount = m_pSWGuiManager->m_modalPanels.m_count;
+        const bool freePointer = modernEnabled && GetModule() && activeServer &&
+            !m_bAreaNotReadyToDisplay && !K1EngageEngaged() && m_pInGameGui &&
+            (m_inputClass == INPUTCLASS_GUI || K1EngagePlanning() ||
+             activeServer->GetPauseState(2) || panelCount ||
+             m_pInGameGui->m_bInGameMenuShown || m_pInGameGui->m_nGlobalDialogState);
+        if (freePointer && !gameplayPointerWasVisible) {
+            if (SDL_GetRelativeMouseMode())
+                EnableMouseCameraRotateToggle(false, 0);
+            ShowMouse(0);
+        }
+        const bool visible = !modernExploring && !g_bMouseCameraRotateToggle &&
+            !SDL_GetRelativeMouseMode() && m_mouseHideMask == 0 && m_fMouseShowTimer <= 0.f;
+        if (GetModule() && !m_bAreaNotReadyToDisplay && visible && !gameplayPointerWasVisible &&
+            !dialoguePointer && m_inputClass != INPUTCLASS_DIALOG &&
+            (!m_pInGameGui || !m_pInGameGui->m_nGlobalDialogState)) {
+            CenterModernPointer(*this);
+            if (std::getenv("K1_MODERN_TEST"))
+                fprintf(stderr, "K1_MODERN_POINTER_RETURN x=%d y=%d paused=%d modal=%d\n",
+                        m_pSWGuiManager->m_currentMousePos.x, m_pSWGuiManager->m_currentMousePos.y,
+                        activeServer && activeServer->GetPauseState(2), panelCount);
+        }
+        gameplayPointerWasVisible = visible;
+    }
+#endif
 #if !KOTOR1
     (void)hitPos;
 #endif
@@ -1574,9 +1894,11 @@ int CClientExoAppInternal::HandleInputEvent(int nAction, int nParam)
         return 0;
 #endif
 
-    // Select the nearest object, inverted.
+    // Cycle targets in either direction.
     case INPUTEVENT_PAD_SELECT_NEXT: case INPUTEVENT_SELECT_NEXT:
+    case INPUTEVENT_PAD_SELECT_PREV: case INPUTEVENT_SELECT_PREV:
         if (nParam != 0) {
+            const bool next = nAction == INPUTEVENT_PAD_SELECT_NEXT || nAction == INPUTEVENT_SELECT_NEXT;
 #if !KOTOR1  // K1's main interface has no party item-use selection
             if (g_pAppManager->m_pClientExoApp->GetInGameGui() != 0) {
                 CSWGuiMainInterface* pMain = g_pAppManager->m_pClientExoApp
@@ -1588,26 +1910,20 @@ int CClientExoAppInternal::HandleInputEvent(int nAction, int nParam)
 #endif
             if (m_pClientOptions->m_nCameraMode == CClientOptions::CAMERA_MODE_FREE_LOOK)
                 goto camRestore;
-            SelectNearestObject(1, (m_combatMode != 0) << 1);
-            if (m_combatMode != 0 && m_pClientOptions->m_bAutoPauseNewTarget)
-                SetAutoPaused(1, 8);
-            return 0;
-        }
-        return 0;
-
-    // Select the nearest object.
-    case INPUTEVENT_PAD_SELECT_PREV: case INPUTEVENT_SELECT_PREV:
-        if (nParam != 0) {
-#if !KOTOR1  // K1's main interface has no party item-use selection
-            if (g_pAppManager->m_pClientExoApp->GetInGameGui()->m_pMainInterface != 0)
-                g_pAppManager->m_pClientExoApp->GetInGameGui()->m_pMainInterface
-                    ->m_bPartyItemUsePending = 0;
+#if KOTOR1 && defined(K2_UI_PC)
+            if (nAction == INPUTEVENT_SELECT_NEXT || nAction == INPUTEVENT_SELECT_PREV) {
+                const bool combat = m_combatMode != 0 || K1EngageEngaged() || K1EngagePlanning();
+                SelectNearestObject(next, (m_combatMode != 0) << 1, !combat);
+                if (std::getenv("K1_TARGET_CYCLE_TEST"))
+                    fprintf(stderr, "K1_TARGET_CYCLE next=%d combat=%d autopause_setting=%d target=%llu\n",
+                            next, combat, m_pClientOptions->m_bAutoPauseNewTarget != 0,
+                            m_lastTarget);
+                return 0;
+            }
 #endif
-            if (m_pClientOptions->m_nCameraMode == CClientOptions::CAMERA_MODE_FREE_LOOK)
-                goto camRestore;
-            SelectNearestObject(0, (m_combatMode != 0) << 1);
+            SelectNearestObject(next, (m_combatMode != 0) << 1);
             if (m_combatMode != 0 && m_pClientOptions->m_bAutoPauseNewTarget)
-                SetAutoPaused(1, 8);
+                SetAutoPaused(1, PAUSE_MODE_NEW_TARGET);
             return 0;
         }
         return 0;
@@ -1734,6 +2050,23 @@ int CClientExoAppInternal::HandleInputEvent(int nAction, int nParam)
         return 0;
     }
 
+#if KOTOR1 && defined(K2_UI_PC)
+    case INPUTEVENT_MOUSE_MIDDLE: {
+        if (m_inputClass == INPUTCLASS_GUI) {
+            m_pSWGuiManager->HandleInputEvent(nAction, nParam);
+            return 0;
+        }
+        const auto* binding = static_cast<CExoInputEventDesc*>(g_pExoInput->GetEvent(INPUTEVENT_SWITCH_STANCE, -1));
+        if (!binding || binding->m_nKeyCode != STANCE_BINDING_MIDDLE_MOUSE)
+            return 0;
+    }
+        [[fallthrough]];
+    case INPUTEVENT_SWITCH_STANCE:
+        if (nParam != 0 && (m_inputClass == INPUTCLASS_GAME || m_inputClass == INPUTCLASS_FREELOOK) &&
+            m_pSWGuiManager->m_modalPanels.m_count == 0)
+            K1EngageCycleStance();
+        return 0;
+#endif
     // L button up/down, with the double-click camera restore.
     case INPUTEVENT_MOUSE_LEFT:
     {
@@ -1784,6 +2117,7 @@ int CClientExoAppInternal::HandleInputEvent(int nAction, int nParam)
     // R button up/down, the rotate toggle and mouse grab.
     case INPUTEVENT_MOUSE_RIGHT:
 #if KOTOR1 && defined(K2_UI_PC)
+        if (modernExploring) return handled;
         if(K1EngageMouse(false,nParam!=0)) return handled;
 #endif
 #if KOTOR1
@@ -2878,6 +3212,10 @@ int CClientExoAppInternal::PerformYMouseMoveAction(int nY)
 void CClientExoAppInternal::PerformLButtonDownAction(int a)
 {
 #if KOTOR1 && defined(K2_UI_PC)
+    if (modernExploring) {
+        modernPressedTarget = m_pInGameGui->m_pMainInterface->m_mouseOverTargetId;
+        return;
+    }
     if (K1EngageMouse(true, true)) return;
 #endif
 #if KOTOR1
@@ -2909,6 +3247,33 @@ void CClientExoAppInternal::PerformLButtonDownAction(int a)
 void CClientExoAppInternal::PerformLButtonUpAction()
 {
 #if KOTOR1 && defined(K2_UI_PC)
+    if (modernExploring) {
+        const auto target = m_pInGameGui->m_pMainInterface->m_mouseOverTargetId;
+        const bool clicked = target != OBJECT_INVALID && target == modernPressedTarget;
+        modernPressedTarget = OBJECT_INVALID;
+        if (clicked) {
+            const bool interact = target == modernSelectedTarget && target == m_lastTarget;
+            m_lastClickedOnTarget = interact ? target : OBJECT_INVALID;
+            if (interact) {
+                GetDefaultActions(target, &modernActions);
+                if (modernActions.m_count == 0 || !modernActions.m_pArray[0].m_pfnAction)
+                    return;
+                GetDefaultActions(target);
+            }
+            HandleMouseClickInWorld();
+            if (!interact && m_lastTarget == target) {
+                modernSelectedTarget = target;
+                GetDefaultActions(target, &modernActions);
+                modernCursor = modernActions.m_count && modernActions.m_pArray[0].m_pfnAction
+                    ? ActionIconToMouseCursor(modernActions.m_pArray[0].m_nActionId, 0)
+                    : MOUSECURSOR_DEFAULT;
+            }
+            if (std::getenv("K1_MODERN_TEST"))
+                fprintf(stderr, "K1_MODERN_CLICK target=%llu interact=%d icon=%d\n",
+                        target, interact, modernCursor);
+        }
+        return;
+    }
     if (K1EngageMouse(true, false)) { g_bLeftMouseDown = 0; g_bMouseCameraRotateToggleIos = 0; return; }
 #endif
     g_bMouseCameraRotateToggleIos = 0;
@@ -2994,14 +3359,23 @@ void CClientExoAppInternal::PerformZMouseMoveAction(int zDelta)
 }
 
 // Builds the radial action menu for the current mouse-over target.
-void CClientExoAppInternal::GetDefaultActions()
+void CClientExoAppInternal::GetDefaultActions(unsigned long long targetOverride,
+    CExoArrayList<CSWGuiInterfaceAction>* output)
 {
+    auto& actions = output ? *output : m_actions;
+    if (output) {
+        for (int i = 0; i < actions.m_count; ++i)
+            actions.m_pArray[i].Clear();
+        actions.SetSize(0);
+    }
     CSWCCreature* pPlayerChar =
         g_pAppManager->m_pClientExoApp->GetSWParty()->GetPlayerCharacter();
     CSWSCreature* pPlayerServer = pPlayerChar ? pPlayerChar->GetServerCreature() : 0;
 
     unsigned long long nTargetId =
         g_pAppManager->m_pClientExoApp->GetInGameGui()->m_pMainInterface->m_targetId;
+    if (targetOverride != OBJECT_INVALID)
+        nTargetId = targetOverride;
     CGameObject* pTarget = g_pAppManager->m_pClientExoApp->GetGameObject(nTargetId);
     if (pPlayerChar == 0)
         return;
@@ -3017,22 +3391,22 @@ void CClientExoAppInternal::GetDefaultActions()
 
     int nType = pPlayerChar->GetInterfaceTargetType(pObj);
 
-    for (int i = 0; i < m_actions.m_count; i++)
-        m_actions.m_pArray[i].Clear();
-    m_actions.SetSize(0);
+    for (int i = 0; i < actions.m_count; i++)
+        actions.m_pArray[i].Clear();
+    actions.SetSize(0);
 
     switch (nType) {
     case CSWCCreature::INTERFACE_TARGET_NONE: {
         // With no typeable target, a single inert entry keeps the ring rendering, with the callback
         // pair zeroed.
-        m_actions.SetSize(1);
-        K2_ASSUME(m_actions.m_pArray != 0);   // SetSize(1) allocated it
-        m_actions.m_pArray[0].m_sName =
+        actions.SetSize(1);
+        K2_ASSUME(actions.m_pArray != 0);   // SetSize(1) allocated it
+        actions.m_pArray[0].m_sName =
             g_pAppManager->m_pClientExoApp->GetGUIString(STRREF_NO_ACTION);
-        m_actions.m_pArray[0].m_pfnAction = 0;
-        m_actions.m_pArray[0].m_nObjectId = OBJECT_INVALID;
-        m_actions.m_pArray[0].m_nActionId = INTERFACE_ACTION_NONE;
-        m_actions.m_pArray[0].m_resRef = const_cast<char*>("i_noaction");
+        actions.m_pArray[0].m_pfnAction = 0;
+        actions.m_pArray[0].m_nObjectId = OBJECT_INVALID;
+        actions.m_pArray[0].m_nActionId = INTERFACE_ACTION_NONE;
+        actions.m_pArray[0].m_resRef = const_cast<char*>("i_noaction");
         break;
     }
     case CSWCCreature::INTERFACE_TARGET_TRIGGER: {
@@ -3043,28 +3417,28 @@ void CClientExoAppInternal::GetDefaultActions()
         int nCount = 0;
         if (pPlayerChar->m_pStats->GetCanUseSkill(SKILL_DEMOLITIONS)) {
             if (pObj->AsSWCTrigger()->IsHostile()) {
-                m_actions.SetSize(1);
-                K2_ASSUME(m_actions.m_pArray != 0);   // SetSize allocated it
-                m_actions.m_pArray[0].m_sName =
+                actions.SetSize(1);
+                K2_ASSUME(actions.m_pArray != 0);   // SetSize allocated it
+                actions.m_pArray[0].m_sName =
                     g_pAppManager->m_pClientExoApp->GetGUIString(STRREF_ACTION_DISABLE_MINE);
-                m_actions.m_pArray[0].m_pfnAction =
+                actions.m_pArray[0].m_pfnAction =
                     reinterpret_cast<void (CSWCCreature::*)(unsigned int, CSWCCreature*)>(&CSWCTrigger::ActionMenuDisableMine);
-                m_actions.m_pArray[0].m_nObjectId = pObj->m_objectId;
-                m_actions.m_pArray[0].m_nActionId = INTERFACE_ACTION_DISABLE_MINE;
-                m_actions.m_pArray[0].m_resRef = const_cast<char*>("i_disablemine");
+                actions.m_pArray[0].m_nObjectId = pObj->m_objectId;
+                actions.m_pArray[0].m_nActionId = INTERFACE_ACTION_DISABLE_MINE;
+                actions.m_pArray[0].m_resRef = const_cast<char*>("i_disablemine");
                 nCount = 1;
             }
         }
         if (pPlayerChar->m_pStats->GetCanUseSkill(SKILL_DEMOLITIONS)) {
-            m_actions.SetSize(nCount + 1);
-            K2_ASSUME(m_actions.m_pArray != 0);   // SetSize allocated it
-            m_actions.m_pArray[nCount].m_sName =
+            actions.SetSize(nCount + 1);
+            K2_ASSUME(actions.m_pArray != 0);   // SetSize allocated it
+            actions.m_pArray[nCount].m_sName =
                 g_pAppManager->m_pClientExoApp->GetGUIString(STRREF_RECOVER_MINE);
-            m_actions.m_pArray[nCount].m_pfnAction =
+            actions.m_pArray[nCount].m_pfnAction =
                 reinterpret_cast<void (CSWCCreature::*)(unsigned int, CSWCCreature*)>(&CSWCTrigger::ActionMenuRecoverMine);
-            m_actions.m_pArray[nCount].m_nObjectId = pObj->m_objectId;
-            m_actions.m_pArray[nCount].m_nActionId = INTERFACE_ACTION_RECOVER_MINE;
-            m_actions.m_pArray[nCount].m_resRef = const_cast<char*>("i_recovermine");
+            actions.m_pArray[nCount].m_nObjectId = pObj->m_objectId;
+            actions.m_pArray[nCount].m_nActionId = INTERFACE_ACTION_RECOVER_MINE;
+            actions.m_pArray[nCount].m_resRef = const_cast<char*>("i_recovermine");
         }
         break;
     }
@@ -3078,17 +3452,17 @@ void CClientExoAppInternal::GetDefaultActions()
             break;
         if (static_cast<CSWSArea*>(pEnemyServer->GetArea())->m_nPlayerRestrictMode != 0)
             break;
-        m_actions.SetSize(1);
-        K2_ASSUME(m_actions.m_pArray != 0);   // SetSize(1) allocated it
-        m_actions.m_pArray[0].m_sName =
+        actions.SetSize(1);
+        K2_ASSUME(actions.m_pArray != 0);   // SetSize(1) allocated it
+        actions.m_pArray[0].m_sName =
 #if KOTOR1 && defined(K2_UI_PC)
             K1EngageEnabled() ? CExoString("Engage") :
 #endif
             g_pAppManager->m_pClientExoApp->GetGUIString(STRREF_ATTACK);
-        m_actions.m_pArray[0].m_pfnAction = &CSWCCreature::ActionMenuAttack;
-        m_actions.m_pArray[0].m_nObjectId = pObj->m_objectId;
-        m_actions.m_pArray[0].m_nActionId = INTERFACE_ACTION_ATTACK;
-        m_actions.m_pArray[0].m_resRef = const_cast<char*>("i_attack");
+        actions.m_pArray[0].m_pfnAction = &CSWCCreature::ActionMenuAttack;
+        actions.m_pArray[0].m_nObjectId = pObj->m_objectId;
+        actions.m_pArray[0].m_nActionId = INTERFACE_ACTION_ATTACK;
+        actions.m_pArray[0].m_resRef = const_cast<char*>("i_attack");
         break;
     }
     case CSWCCreature::INTERFACE_TARGET_OPENABLE:
@@ -3102,14 +3476,14 @@ void CClientExoAppInternal::GetDefaultActions()
             CSWSCreature* pTalkServer = pTalkTo->GetServerCreature();
             if (pTalkServer != 0 && pTalkServer->m_bConfused == 0) {
 #endif
-                m_actions.SetSize(1);
-                K2_ASSUME(m_actions.m_pArray != 0);   // SetSize allocated it
-                m_actions.m_pArray[0].m_sName =
+                actions.SetSize(1);
+                K2_ASSUME(actions.m_pArray != 0);   // SetSize allocated it
+                actions.m_pArray[0].m_sName =
                     g_pAppManager->m_pClientExoApp->GetGUIString(STRREF_DIALOG);
-                m_actions.m_pArray[0].m_pfnAction = &CSWCCreature::ActionInitiateDialog;
-                m_actions.m_pArray[0].m_nObjectId = pObj->m_objectId;
-                m_actions.m_pArray[0].m_nActionId = INTERFACE_ACTION_DIALOG;
-                m_actions.m_pArray[0].m_resRef = const_cast<char*>("i_dialog");
+                actions.m_pArray[0].m_pfnAction = &CSWCCreature::ActionInitiateDialog;
+                actions.m_pArray[0].m_nObjectId = pObj->m_objectId;
+                actions.m_pArray[0].m_nActionId = INTERFACE_ACTION_DIALOG;
+                actions.m_pArray[0].m_resRef = const_cast<char*>("i_dialog");
             }
         }
 
@@ -3123,8 +3497,8 @@ void CClientExoAppInternal::GetDefaultActions()
                 // members cannot interact.
                 int nEntry = 0;
                 if (pObj->AsSWCPlaceable()->m_bIgnoreHitcheck != 0) {
-                    m_actions.SetSize(1);
-                    K2_ASSUME(m_actions.m_pArray != 0);   // SetSize allocated it
+                    actions.SetSize(1);
+                    K2_ASSUME(actions.m_pArray != 0);   // SetSize allocated it
 #if KOTOR1  // K1 always says "Open"
                     uint64_t nStrRef = STRREF_OPEN;
 #else
@@ -3135,13 +3509,13 @@ void CClientExoAppInternal::GetDefaultActions()
                     int nRow = nOK ? nUseSearchRow : pServerPlaceable->m_bIsBodyBag;
                     uint64_t nStrRef = nRow ? STRREF_SEARCH : STRREF_OPEN;
 #endif
-                    m_actions.m_pArray[0].m_sName =
+                    actions.m_pArray[0].m_sName =
                         g_pAppManager->m_pClientExoApp->GetGUIString(nStrRef);
-                    m_actions.m_pArray[0].m_pfnAction =
+                    actions.m_pArray[0].m_pfnAction =
                         reinterpret_cast<void (CSWCCreature::*)(unsigned int, CSWCCreature*)>(&CSWCPlaceable::UsePlaceable);
-                    m_actions.m_pArray[0].m_nObjectId = pObj->m_objectId;
-                    m_actions.m_pArray[0].m_nActionId = INTERFACE_ACTION_USE_PLACEABLE;
-                    m_actions.m_pArray[0].m_resRef = const_cast<char*>("i_openplace");
+                    actions.m_pArray[0].m_nObjectId = pObj->m_objectId;
+                    actions.m_pArray[0].m_nActionId = INTERFACE_ACTION_USE_PLACEABLE;
+                    actions.m_pArray[0].m_resRef = const_cast<char*>("i_openplace");
 
                     unsigned long long nPlayerId =
                         g_pAppManager->m_pServerExoApp->GetPlayerCreatureId();
@@ -3167,10 +3541,10 @@ void CClientExoAppInternal::GetDefaultActions()
 #endif
                         if (pObj->AsSWCPlaceable()->GetServerPlaceable() != 0 &&
                             pObj->AsSWCPlaceable()->GetServerPlaceable()->m_bPartyInteract == 0) {
-                            unsigned char& cFlags = m_actions.m_pArray[0].m_nFlags;
+                            unsigned char& cFlags = actions.m_pArray[0].m_nFlags;
                             cFlags &= ~ACTIONFLAG_ENABLED;
-                            m_actions.m_pArray[0].m_nFlags =
-                                (m_actions.m_pArray[0].m_nFlags & ~ACTIONFLAG_REASON_MASK) |
+                            actions.m_pArray[0].m_nFlags =
+                                (actions.m_pArray[0].m_nFlags & ~ACTIONFLAG_REASON_MASK) |
                                 ACTIONFLAG_REASON_PARTY_MEMBER_DEAD;
                         }
                     }
@@ -3178,15 +3552,15 @@ void CClientExoAppInternal::GetDefaultActions()
                 }
                 if (pObj->AsSWCPlaceable()->m_bPlot == 0 && nAreaMenuDisabled == 0 &&
                     pObj->AsSWCPlaceable()->m_bLocked != 0) {
-                    m_actions.SetSize(nEntry + 1);
-                    K2_ASSUME(m_actions.m_pArray != 0);   // SetSize allocated it
-                    m_actions.m_pArray[nEntry].m_sName =
+                    actions.SetSize(nEntry + 1);
+                    K2_ASSUME(actions.m_pArray != 0);   // SetSize allocated it
+                    actions.m_pArray[nEntry].m_sName =
                         g_pAppManager->m_pClientExoApp->GetGUIString(STRREF_BASH);
-                    m_actions.m_pArray[nEntry].m_pfnAction =
+                    actions.m_pArray[nEntry].m_pfnAction =
                         reinterpret_cast<void (CSWCCreature::*)(unsigned int, CSWCCreature*)>(&CSWCPlaceable::BashPlaceable);
-                    m_actions.m_pArray[nEntry].m_nObjectId = pObj->m_objectId;
-                    m_actions.m_pArray[nEntry].m_nActionId = INTERFACE_ACTION_BASH;
-                    m_actions.m_pArray[nEntry].m_resRef = const_cast<char*>("i_attack");
+                    actions.m_pArray[nEntry].m_nObjectId = pObj->m_objectId;
+                    actions.m_pArray[nEntry].m_nActionId = INTERFACE_ACTION_BASH;
+                    actions.m_pArray[nEntry].m_resRef = const_cast<char*>("i_attack");
 
                     unsigned long long nPlayerId =
                         g_pAppManager->m_pServerExoApp->GetPlayerCreatureId();
@@ -3212,10 +3586,10 @@ void CClientExoAppInternal::GetDefaultActions()
 #endif
                         if (pObj->AsSWCPlaceable()->GetServerPlaceable() != 0 &&
                             pObj->AsSWCPlaceable()->GetServerPlaceable()->m_bPartyInteract == 0) {
-                            unsigned char& cFlags = m_actions.m_pArray[nEntry].m_nFlags;
+                            unsigned char& cFlags = actions.m_pArray[nEntry].m_nFlags;
                             cFlags &= ~ACTIONFLAG_ENABLED;
-                            m_actions.m_pArray[nEntry].m_nFlags =
-                                (m_actions.m_pArray[nEntry].m_nFlags & ~ACTIONFLAG_REASON_MASK) |
+                            actions.m_pArray[nEntry].m_nFlags =
+                                (actions.m_pArray[nEntry].m_nFlags & ~ACTIONFLAG_REASON_MASK) |
                                 ACTIONFLAG_REASON_PARTY_MEMBER_DEAD;
                         }
                     }
@@ -3227,27 +3601,27 @@ void CClientExoAppInternal::GetDefaultActions()
                 CSWCPlaceable* pPlaceable = pObj->AsSWCPlaceable();
                 if (pServerPlaceable != 0 && pPlaceable->m_bIgnoreHitcheck != 0 &&
                     pServerPlaceable->m_corpse.m_bIsCorpse == 0) {
-                    m_actions.SetSize(1);
-                    K2_ASSUME(m_actions.m_pArray != 0);   // SetSize allocated it
-                    m_actions.m_pArray[0].m_sName =
+                    actions.SetSize(1);
+                    K2_ASSUME(actions.m_pArray != 0);   // SetSize allocated it
+                    actions.m_pArray[0].m_sName =
                         g_pAppManager->m_pClientExoApp->GetGUIString(STRREF_USE);
-                    m_actions.m_pArray[0].m_pfnAction =
+                    actions.m_pArray[0].m_pfnAction =
                         reinterpret_cast<void (CSWCCreature::*)(unsigned int, CSWCCreature*)>(&CSWCPlaceable::UsePlaceable);
-                    m_actions.m_pArray[0].m_nObjectId = pObj->m_objectId;
-                    m_actions.m_pArray[0].m_nActionId = INTERFACE_ACTION_USE_PLACEABLE;
-                    m_actions.m_pArray[0].m_resRef = const_cast<char*>("i_useplace");
+                    actions.m_pArray[0].m_nObjectId = pObj->m_objectId;
+                    actions.m_pArray[0].m_nActionId = INTERFACE_ACTION_USE_PLACEABLE;
+                    actions.m_pArray[0].m_resRef = const_cast<char*>("i_useplace");
                     nCount = 1;
                 }
                 if (pObj->AsSWCPlaceable()->m_bPlot == 0 && nAreaMenuDisabled == 0) {
-                    m_actions.SetSize(nCount + 1);
-                    K2_ASSUME(m_actions.m_pArray != 0);   // SetSize allocated it
-                    m_actions.m_pArray[nCount].m_sName =
+                    actions.SetSize(nCount + 1);
+                    K2_ASSUME(actions.m_pArray != 0);   // SetSize allocated it
+                    actions.m_pArray[nCount].m_sName =
                         g_pAppManager->m_pClientExoApp->GetGUIString(STRREF_BASH);
-                    m_actions.m_pArray[nCount].m_pfnAction =
+                    actions.m_pArray[nCount].m_pfnAction =
                         reinterpret_cast<void (CSWCCreature::*)(unsigned int, CSWCCreature*)>(&CSWCPlaceable::BashPlaceable);
-                    m_actions.m_pArray[nCount].m_nObjectId = pObj->m_objectId;
-                    m_actions.m_pArray[nCount].m_nActionId = INTERFACE_ACTION_BASH;
-                    m_actions.m_pArray[nCount].m_resRef = const_cast<char*>("i_attack");
+                    actions.m_pArray[nCount].m_nObjectId = pObj->m_objectId;
+                    actions.m_pArray[nCount].m_nActionId = INTERFACE_ACTION_BASH;
+                    actions.m_pArray[nCount].m_resRef = const_cast<char*>("i_attack");
                 }
             }
             break;
@@ -3260,27 +3634,27 @@ void CClientExoAppInternal::GetDefaultActions()
         CExoString sName;
         CSWCDoor* pDoor = pObj->AsSWCDoor();
         if (!pDoor->GetIsOpen() && pObj->AsSWCDoor()->m_bStatic == 0) {
-            m_actions.SetSize(1);
-            K2_ASSUME(m_actions.m_pArray != 0);   // SetSize allocated it
-            m_actions.m_pArray[0].m_sName =
+            actions.SetSize(1);
+            K2_ASSUME(actions.m_pArray != 0);   // SetSize allocated it
+            actions.m_pArray[0].m_sName =
                 g_pAppManager->m_pClientExoApp->GetGUIString(STRREF_OPEN);
-            m_actions.m_pArray[0].m_pfnAction =
+            actions.m_pArray[0].m_pfnAction =
                 reinterpret_cast<void (CSWCCreature::*)(unsigned int, CSWCCreature*)>(&CSWCDoor::ToggleDoorState);
-            m_actions.m_pArray[0].m_nObjectId = pObj->m_objectId;
-            m_actions.m_pArray[0].m_nActionId = INTERFACE_ACTION_OPEN_DOOR;
-            m_actions.m_pArray[0].m_resRef = const_cast<char*>("i_opendoor");
+            actions.m_pArray[0].m_nObjectId = pObj->m_objectId;
+            actions.m_pArray[0].m_nActionId = INTERFACE_ACTION_OPEN_DOOR;
+            actions.m_pArray[0].m_resRef = const_cast<char*>("i_opendoor");
 
             if (pObj->AsSWCDoor()->m_bPlot == 0 && nDoorAreaMenuDisabled == 0 &&
                 pObj->AsSWCDoor()->m_bLocked != 0) {
-                m_actions.SetSize(2);
-                K2_ASSUME(m_actions.m_pArray != 0);   // SetSize allocated it
-                m_actions.m_pArray[1].m_sName =
+                actions.SetSize(2);
+                K2_ASSUME(actions.m_pArray != 0);   // SetSize allocated it
+                actions.m_pArray[1].m_sName =
                     g_pAppManager->m_pClientExoApp->GetGUIString(STRREF_BASH);
-                m_actions.m_pArray[1].m_pfnAction =
+                actions.m_pArray[1].m_pfnAction =
                     reinterpret_cast<void (CSWCCreature::*)(unsigned int, CSWCCreature*)>(&CSWCDoor::MenuActionBash);
-                m_actions.m_pArray[1].m_nObjectId = pObj->m_objectId;
-                m_actions.m_pArray[1].m_nActionId = INTERFACE_ACTION_BASH;
-                m_actions.m_pArray[1].m_resRef = const_cast<char*>("i_attack");
+                actions.m_pArray[1].m_nObjectId = pObj->m_objectId;
+                actions.m_pArray[1].m_nActionId = INTERFACE_ACTION_BASH;
+                actions.m_pArray[1].m_resRef = const_cast<char*>("i_attack");
             }
         }
         break;

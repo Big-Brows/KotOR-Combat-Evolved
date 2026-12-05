@@ -1,5 +1,3 @@
-// Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-// Updated for KotOR:CE v0.2 on 2026-11-24; see docs/LOCAL_CHANGES.md.
 #include "k2stdint.h"
 #include "port/k1engage.h"
 #include "port/sdlapi.h"
@@ -458,9 +456,9 @@ void CClientExoAppInternal::SetLastTarget(unsigned long long id, int b)
 
 int TestNearestStruct(void* pObjectId, CNearestStruct nearest);
 
-CSWCObject* CClientExoAppInternal::SelectNearestObject(int nForward, unsigned char nMode)
+CSWCObject* CClientExoAppInternal::SelectNearestObject(int nForward, unsigned char nMode, bool showTutorial)
 {
-    if (m_pInGameGui->TutorialReasonWillShowWindow(TUTORIAL_CYCLE_TARGETS) &&
+    if (showTutorial && m_pInGameGui->TutorialReasonWillShowWindow(TUTORIAL_CYCLE_TARGETS) &&
         m_pInGameGui->SetTutorialReason(TUTORIAL_CYCLE_TARGETS)) {
         m_tutorialObjA = OBJECT_INVALID;
         m_tutorialObjB = OBJECT_INVALID;
@@ -1340,7 +1338,13 @@ void CClientExoAppInternal::SetGameSpeed(float fSpeed)
 {
     float fWorldSpeed = fSpeed;
 #if KOTOR1 && defined(K2_UI_PC)
-    if (m_nGameOverReason == 0 && K1EngagePlanning()) fWorldSpeed = K1EngagePlanningSpeed;
+    if (m_nGameOverReason == 0 && K1EngagePlanning())
+        fWorldSpeed = K1EngagePlanningSpeed;
+    if(getenv("K1_FADE_TRACE")) {
+        static float previous=-1.f;
+        if(previous!=fWorldSpeed)fprintf(stderr,"K1_FADE_CLOCK world_scale=%g planning=%d\n",fWorldSpeed,K1EngagePlanning());
+        previous=fWorldSpeed;
+    }
 #endif
     if (g_pAppManager) {
         if (g_pAppManager->m_pClientExoApp) {
@@ -2698,6 +2702,9 @@ int CClientExoAppInternal::PlayMoviesInExoArrayList(CExoArrayList<CExoString>& r
 {
     if (m_bDisableMovies)
         return 0;
+#if defined(K2_UI_PC)
+    if (rMovies.m_count) K1EngageEndForScene();
+#endif
 
     if (SDL_IsChromebook())
         SDL_SetHint("SDL_ANDROID_SEPARATE_MOUSE_AND_TOUCH", "0");
@@ -3761,6 +3768,20 @@ void CClientExoAppInternal::SetEventDescriptions()
     g_pExoInput->AddEvent(INPUTEVENT_MOUSE_WHEEL, INPUTCLASS_FREELOOK);
 
     CExoIni   ini;
+#ifdef K2_UI_PC
+    CExoString stanceBinding;
+    int stanceKey = STANCE_BINDING_MIDDLE_MOUSE;
+    if (ini.ReadIniEntry(stanceBinding, CExoString("swkotor.ini"), CExoString("Keymapping"),
+                         CExoString("Action") + CExoString(INPUTEVENT_SWITCH_STANCE))) {
+        const int savedKey = stanceBinding.AsINT();
+        if (savedKey == 0 || (savedKey >= CExoInput::KEYBOARD_START && savedKey <= INPUTCONTROL_LAST))
+            stanceKey = savedKey;
+    }
+    g_pExoInput->CreateNewEvent(INPUTEVENT_SWITCH_STANCE, INPUTKIND_BUTTON,
+                               CExoInput::INPUTDEVICE_KEYBOARD, stanceKey, INPUTCONTROL_NONE);
+    g_pExoInput->AddEvent(INPUTEVENT_SWITCH_STANCE, INPUTCLASS_GAME);
+    g_pExoInput->AddEvent(INPUTEVENT_SWITCH_STANCE, INPUTCLASS_FREELOOK);
+#endif
     CExoString row;  // the "Action<i>[A|B]" row key
     CExoString value;  // ReadIniEntry / Format result
     CExoString langCol;  // "Language<clientLanguage>" column name
@@ -7178,6 +7199,14 @@ int CClientExoAppInternal::StartServices(int a, const CExoString& b, const CExoS
 
     g_pExoResMan->AddResourceDirectory(CExoString("TEMPCLIENT:"));
     g_pExoResMan->AddResourceDirectory(CExoString("OVERRIDE:"));
+#if defined(K2_UI_PC)
+    const char* profile = std::getenv("K2_USER_DIR");
+    if (profile && std::getenv("K1_SANDBOX_DEVELOPER")) {
+        g_pExoBase->m_pAliasList->Add(CExoString("K1MODS"),
+            CExoString(profile) + CExoString("\\imported-override"));
+        g_pExoResMan->AddResourceDirectory(CExoString("K1MODS:"));
+    }
+#endif
     g_pExoResMan->AddResourceDirectory(CExoString("ERRORTEX:"));
 
     g_pTlkTable = g_pSWTlkTable = new CSWTlkTable;
@@ -8271,6 +8300,34 @@ update_phase:
         }
         m_bTogglePauseAtEndOfFrame = 0;
     }
+#if KOTOR1 && defined(K2_UI_PC)
+    // A module or control handoff can release the server pause directly.
+    // Balance our own sound pause even when there is no pending toggle.
+    if (m_bSoundPausedByCombat && !m_bTogglePauseAtEndOfFrame &&
+        g_pAppManager->m_pServerExoApp && !g_pAppManager->m_pServerExoApp->GetPauseState(2)) {
+        g_pExoInput->UnpauseRumble();
+        g_pExoSound->SetSoundMode(CExoSound::CEXOSOUND_MODE_GENERIC);
+        m_bSoundPausedByCombat = 0;
+        fprintf(stderr,"K1_COMBAT_AUDIO_RESUMED after_server_unpause=1\n");
+    }
+    // Modal and combat pauses share a stack. Closing one can expose a
+    // leftover pause after both the UI and server have resumed gameplay.
+    if (m_inputClass == INPUTCLASS_GAME && !m_bAreaNotReadyToDisplay &&
+        m_pInGameGui->m_nGlobalDialogState == 0 && !m_pInGameGui->IsGlobalFading() &&
+        !m_pInGameGui->IsGlobalFadeObscuring() && !m_bTogglePauseAtEndOfFrame &&
+        g_pAppManager->m_pServerExoApp && !g_pAppManager->m_pServerExoApp->GetPauseState(2) &&
+        !g_pAppManager->m_pServerExoApp->GetMoveToModulePending() &&
+        !g_pExoSound->GetLostFocusPaused()) {
+        int mode = g_pExoSound->GetSoundMode();
+        if (mode == CExoSound::CEXOSOUND_MODE_PAUSE ||
+            mode == CExoSound::CEXOSOUND_MODE_PAUSE_ALL ||
+            mode == CExoSound::CEXOSOUND_MODE_PAUSE_ALL_BUT_MUSIC) {
+            g_pExoSound->SetSoundMode(CExoSound::CEXOSOUND_MODE_GENERIC);
+            fprintf(stderr, "K1_GAMEPLAY_AUDIO_RESUMED stale_mode=%d remaining_mode=%d\n",
+                    mode, g_pExoSound->GetSoundMode());
+        }
+    }
+#endif
     if (m_tutorialReason != TUTORIAL_NONE) {
         m_pInGameGui->ShowTutorialWindow(m_tutorialReason, m_tutorialObjA, m_tutorialObjB,
                                          m_tutorialTimerSpan);

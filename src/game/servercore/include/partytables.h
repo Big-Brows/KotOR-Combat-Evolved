@@ -31,6 +31,10 @@ public:
     CSWPartyTable();
     ~CSWPartyTable();
     void CreateParty();
+#if KOTOR1 && defined(K2_UI_PC)
+    void PrepareSandboxCompanions();
+    int RevertSandboxCompanion(int index, bool reset);
+#endif
     int  LoadTableInfo();
     void PositionParty();
     void ClearTable();

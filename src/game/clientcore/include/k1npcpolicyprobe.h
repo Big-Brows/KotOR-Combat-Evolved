@@ -12,6 +12,87 @@ void NpcCombatPolicyProbeTick() {
         fprintf(stderr,"K1_NPC_COMBAT_POLICY_%s reason=%s\n",pass?"PASS":"FAIL",reason);
         if(FILE* f=fopen("npc-policy-input.txt","w")){fputs("quit:0\n",f);fclose(f);}phase=-1;
     };
+    if (story && std::getenv("K1_STORY_DIALOG_TEST")) {
+        static unsigned long long traskId=OBJECT_INVALID;
+        auto* gui=app->GetInGameGui();
+        if (phase==0 && ticks>=30) {
+            auto* area=static_cast<CSWSArea*>(player->GetArea());
+            CSWSCreature* trask=nullptr;
+            for (int i=0;i<area->m_aObjectsByX.m_count;++i) {
+                auto* actor=server->GetCreatureByGameObjectID(area->m_aObjectsByX.m_pArray[i]);
+                if (IsTrask(actor)) {trask=actor;break;}
+            }
+            if (!trask || !trask->StartDialog(player->m_objectId,CExoString(""),0)) {
+                finish(false,"trask_dialog_start");return;
+            }
+            traskId=trask->m_objectId;
+            phase=20;ticks=0;
+        }
+        if (phase==20 && gui->m_nGlobalDialogState && gui->m_dialogInputActive) {
+            auto* trask=server->GetCreatureByGameObjectID(traskId);
+            if (!trask || CompanionCombatActive(trask) || K1EngageBlocksNativePlayerAttack(player->m_objectId)) {
+                finish(false,"dialogue_combat_ownership");return;
+            }
+            if(ticks>=60) {
+                fprintf(stderr,"K1_STORY_DIALOG_NATIVE_OWNERSHIP_PASS\n");
+                trask->StopDialog();
+                phase=21;ticks=0;
+            }
+        }
+        if (phase==21 && ticks>30 && !gui->m_nGlobalDialogState && !gui->m_dialogInputActive)
+            finish(true,"trask_dialog_released");
+        else if (ticks>500)
+            finish(false,"trask_dialog_timeout");
+        return;
+    }
+    if (story && std::getenv("K1_STORY_BASH_TEST")) {
+        static unsigned long long doorId=OBJECT_INVALID;
+        static short startingHp=0;
+        static int originalPlot=0;
+        if (doorId==OBJECT_INVALID) {
+            auto* area=static_cast<CSWSArea*>(player->GetArea());
+            CSWSDoor* door=nullptr;
+            Vector approach;
+            float best=9999.f;
+            for (int i=0;i<area->m_aObjectsByX.m_count;++i) {
+                auto* object=server->GetGameObject(area->m_aObjectsByX.m_pArray[i]);
+                auto* candidate=object?object->AsSWSDoor():nullptr;
+                if (!candidate || candidate->m_bStatic || candidate->GetDead() || !candidate->m_bLocked) continue;
+                const Vector point=candidate->GetNearestActionPoint(player->m_position,0);
+                const float distance=magnitude(point-player->m_position);
+                if (distance<best && area->PositionWalkable(point)) {
+                    best=distance;door=candidate;approach=point;
+                }
+            }
+            if (!door || !EquipFixtureSaber(player)) {finish(false,"bash_fixture");return;}
+            doorId=door->m_objectId;
+            startingHp=door->GetCurrentHitPoints(0);
+            originalPlot=door->m_bPlot;
+            door->m_bPlot=0; // Endar Spire's test-save doors are quest protected.
+            player->ClearAllActions(1);
+            player->SetPosition(approach,0,0,0);
+            app->SetAutoPaused(0,0);
+            app->SetPausedByCombat(0,0,0);
+            if (!player->AddAttackActions(doorId,0,1,0,0,0,0,1,SERVER_ANIMATION_ATTACK,1500,1,0,0,4,0)) {
+                door->m_bPlot=originalPlot;
+                finish(false,"bash_queue");return;
+            }
+            fprintf(stderr,"K1_STORY_BASH_BEGIN hp=%d range=%g\n",startingHp,best);
+            ticks=0;
+            return;
+        }
+        auto* object=server->GetGameObject(doorId);
+        auto* door=object?object->AsSWSDoor():nullptr;
+        if (door && door->GetCurrentHitPoints(0)<startingHp) {
+            fprintf(stderr,"K1_STORY_BASH_PASS hp_before=%d hp_after=%d\n",startingHp,door->GetCurrentHitPoints(0));
+            door->m_bPlot=originalPlot;
+            finish(true,"native_door_attack");
+        } else if (ticks>650) {
+            if (door) door->m_bPlot=originalPlot;
+            finish(false,"bash_no_damage");
+        }
+        return;
+    }
     if(phase==0) {
         for(int hp:{1,49,50,74,75,1000}) {
             const int cap=hp<50?60:hp<75?80:100,parry=hp<50?10:hp<75?15:20;
@@ -75,7 +156,19 @@ void NpcCombatPolicyProbeTick() {
             fprintf(stderr,"K1_NPC_POLICY_CASE_PASS alias=%s cap=%d parry=%d stance=%d serialized=1 native_stats=1\n",c.alias,c.cap,c.parry,c.stance);
         }
         fprintf(stderr,"K1_NPC_POLICY_COMPONENT_PASS boundaries=6 sources=11 serialization=11 legacy=11 module_collision=1\n");
-        if(story){phase=10;ticks=0;return;}
+        if(story) {
+            auto actor=std::make_unique<CSWSCreature>(OBJECT_INVALID,0);
+            actor->m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE"),CExoString("sta_45darthmalak"));
+            actor->m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE_MODULE"),CExoString("STA_M45AD"));
+            const auto& tuning=NamedTuning(actor.get());
+            if(tuning.poise!=150 || tuning.parry!=60 || tuning.speed!=120 || tuning.stance!=1) {
+                finish(false,"named_story_policy");return;
+            }
+            actor->m_bInParty=1;
+            if(NamedTuning(actor.get()).poise!=-1){finish(false,"party_story_policy");return;}
+            fprintf(stderr,"K1_STORY_NAMED_POLICY_PASS actor=malak cap=150 parry=60 speed=120 party_excluded=1\n");
+            phase=10;ticks=0;return;
+        }
         SandboxToggle();phase=1;ticks=0;return;
     }
     if(phase==1 && ticks>=3) {
@@ -115,6 +208,7 @@ void NpcCombatPolicyProbeTick() {
         auto* area=static_cast<CSWSArea*>(player->GetArea());
         if(!area->PositionWalkable(spawn)){delete actor;finish(false,"story_witness_space");return;}
         actor->m_bCommandable=1;actor->m_bPassiveAttackBehaviour=0;
+        actor->m_bMin1HP=1; // A native gunner may also engage the temporary melee witness.
         actor->SetOrientation(forward*-1.f);actor->AddToArea(area,spawn.x,spawn.y,spawn.z,1,1);
         server->GetFactionManager()->GetFaction(1)->AddMember(actor->m_objectId,0);
         actor->AddToVisibleList(player->m_objectId,1,0,0,0);player->AddToVisibleList(actor->m_objectId,1,0,0,0);

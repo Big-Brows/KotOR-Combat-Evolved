@@ -148,7 +148,7 @@ def text_report(report):
         'Originally on: shows which choices existed natively on each variant; sharing the whole pool is proposed.',
         'Carried/backup weapons are recorded but do not split NPC types.',
         'Other native attributes, skills, powers and item references are retained per source in NPC-SOURCE-MAP.json.',
-        'Bouncer and the three Aqualish Thugs are temporarily omitted, not deleted.', '']
+        'Omitted source templates: ' + (', '.join(sorted({r['npc'] for r in report['omitted']})) or 'none') + '.', '']
     for faction in FACTIONS:
         selected = [g for g in report['groups'] if g['faction'] == faction]
         if not selected:continue

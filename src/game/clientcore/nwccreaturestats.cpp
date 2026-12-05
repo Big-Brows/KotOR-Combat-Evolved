@@ -2385,11 +2385,22 @@ void CSWCLevelUpStats::CalcNumberFeats(unsigned char& nNormal, unsigned char& nB
 #if KOTOR1
 void CSWCLevelUpStats::AddGrantedFeats(CExoArrayList<unsigned int>* pFeats)
 {
+#if defined(K2_UI_PC)
+    const bool stanceGrants = K1EngageEnabled() && GetLevel() == 1 && m_nExperience == 0 &&
+        m_nNumClasses == 1 && m_classes[0].m_nClass <= CLASS_TYPE_SCOUNDREL;
+#endif
     for (unsigned short nFeatIdx = 0; nFeatIdx < g_pRules->m_nFeats; nFeatIdx++) {
         CSWFeat* pFeat = g_pRules->GetFeat(nFeatIdx);
         if (!pFeat)
             continue;
 
+#if defined(K2_UI_PC)
+        if (stanceGrants && (nFeatIdx == FEAT_POWER_ATTACK ||
+            (nFeatIdx == FEAT_AMBIDEXTERITY && m_classes[0].m_nClass == CLASS_TYPE_SOLDIER))) {
+            KOTOR2_GRANT_FEAT(nFeatIdx, true);
+            continue;
+        }
+#endif
         if (GetLevel() == 1 && m_nExperience == 0 &&
             g_pRules->m_paRaces[m_nRace].IsFirstLevelGrantedFeat(nFeatIdx)) {
             KOTOR2_GRANT_FEAT(nFeatIdx, true);

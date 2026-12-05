@@ -33,6 +33,12 @@ extern "C" int  k2qol_swap_face_buttons(void);   // 0 standard, 1 A <-> B and X 
 extern "C" void k2qol_set_swap_face_buttons(int bOn);
 extern "C" int  k2qol_faster_movement(void);   // 1: the drive speed x1.3, as KOTOR 1 on mobile
 extern "C" void k2qol_set_faster_movement(int bOn);
+extern "C" int k1qol_modern_exploration();
+extern "C" void k1qol_set_modern_exploration(int enabled);
+extern "C" int k1qol_toggle_walk();
+extern "C" void k1qol_set_toggle_walk(int enabled);
+extern "C" int k1qol_force_speed_blur();
+extern "C" void k1qol_set_force_speed_blur(int enabled);
 extern "C" int  k2qol_achievements(void);   // KOTOR 1: 0 = unlocks are neither recorded nor announced
 extern "C" void k2qol_set_achievements(int bOn);
 extern "C" const char* k2qol_texture_name(const char* pszName);   // the prompt textures renamed

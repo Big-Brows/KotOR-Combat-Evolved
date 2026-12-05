@@ -336,7 +336,8 @@ bool CutSaberContact(CSWSCreature* attacker,const MeleeContact& c) {
     Vector a,b;return Blade(client,a,b);
 }
 int SampleDismemberment(CSWSCreature* attacker,CSWSCreature* target,const MeleeContact& c) {
-    if(CutDefinitions().empty()||!c.hitPart||!attacker||!target)return -1;
+    if(CutDefinitions().empty()||!c.hitPart||!attacker||!target||PartyCombatProtected(target) ||
+       target->m_bPlot || target->m_bMin1HP || !target->m_bDestroyable)return -1;
     if(!CutSaberContact(attacker,c))return -1;
     auto* client=target->GetClientCreature();auto* body=client?client->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1):nullptr;
     if(!body||cutCorpses.count(client->m_objectId))return -1;
@@ -534,7 +535,7 @@ void K1EngageTagMeleeDamage(unsigned long long attacker,unsigned long long targe
     effect->SetInteger(27,int(std::round(motion.z*1000000.f)));
 }
 void K1EngageFatalMeleeDamage(CSWSCreature* target,CGameEffect* effect) {
-    if(!K1EngageEnabled()||!target||!effect||effect->m_numIntegers<25||effect->GetInteger(22)!=cutEffectMarker)return;
+    if(!K1EngageEnabled()||!target||PartyCombatProtected(target)||!effect||effect->m_numIntegers<25||effect->GetInteger(22)!=cutEffectMarker)return;
     const int row=effect->GetInteger(23);const auto* d=CutAt(row);auto* client=target->GetClientCreature();
     if(!d||!client||!target->GetArea()||cutRolls.count(target->m_objectId))return;
     cutRolls[target->m_objectId]={client,static_cast<CSWSArea*>(target->GetArea())->m_objectId,effect->m_effectId};

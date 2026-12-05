@@ -56,6 +56,7 @@ closure_gaps = []
 
 def interpolate(a, b, t):
     result = original_interpolate(a, b, t)
+    result['cut_intersection'] = True
     for attr in ('tangent', 'bitangent', 'tangentnormal'):
         if attr in a:
             result[attr] = a[attr].lerp(b[attr], t).normalized()
@@ -235,11 +236,24 @@ def prepare(body, model):
         arm_planes=(.45,.55,.65,.75,.85,.95) if body=='c_gammorean' else (.45,.55,.65,.75)
         specs.append((side+'a', [shoulder+(elbow-shoulder)*f for f in arm_planes], axis, side+'bicep_g'))
         axis = (wrist-elbow).normalized()
-        specs.append((side+'h', [wrist+axis*f for f in (0, -.01, -.02, -.03, .01)], axis, side+'hand_g'))
+        specs.append((side+'h', [wrist+axis*f for f in (0, -.01, -.02, -.03, .01, -.04, -.05, -.06, -.08)], axis, side+'hand_g'))
         if body != 'n_tusken':  # User policy: Tusken legs cannot be severed.
             knee, ankle = pos(side+'shin_g'), pos(side+'foot_g')
-            specs.append((side+'l', [knee+(ankle-knee)*f for f in (0, .05, .1, .15, .25, .35, .5, .65)], (ankle-knee).normalized(), side+'shin_g'))
-    specs.append(('wa', [pos(n)+Vector((0,0,f)) for n in ('pelvis_g','torso_g') for f in (0,.01,.02,.03)], Vector((0,0,1)), 'pelvis_g'))
+            # Master robes use one shared skirt skin across both knees. The
+            # boots have independent, closed contours just below the hem.
+            if body in ('pfbjm', 'pmbjm'):
+                origins = [knee + (ankle - knee) * f for f in (1.1, 1.15, 1.2)]
+                leg_axis = Vector((0, 0, -1))
+            else:
+                origins = [knee + (ankle - knee) * f for f in (0, .05, .1, .15, .25, .35, .5, .65)]
+                leg_axis = (ankle - knee).normalized()
+            specs.append((side+'l', origins, leg_axis, side+'shin_g'))
+    waist = [pos(n)+Vector((0,0,f)) for n in ('pelvis_g','torso_g') for f in (0,.01,.02,.03)]
+    if body == 'n_calonord':
+        # The lower belt crosses seven influences in this model. Use the
+        # upper belt where a closed seam fits within the native weight limit.
+        waist += [pos('pelvis_g') + Vector((0, 0, .24))]
+    specs.append(('wa', waist, Vector((0,0,1)), 'pelvis_g'))
     embedded = any(influence(t, {n for n in domains['head'] if n.startswith('head')}) > .5 for tt in inputs.values() for t in tt)
     neck = pos('necklwr_g' if 'necklwr_g' in lookup else 'headhook')
     head_origins=[neck+Vector((0,0,f)) for f in (0,.005,.01,.02,.03)]
@@ -257,12 +271,32 @@ def prepare(body, model):
     result = {}
     for code, origins, axis, anchor in specs:
         errors = []
-        finger_bones={n for n in domains.get(code[0]+'arm',set()) if 'fngr' in n or 'thumb' in n} if code in ('ra','rh','la','lh') else set()
-        def pure_finger(t):return bool(finger_bones) and all(sum(w for b,w in v['w'] if b.lower() in finger_bones)>.999 for v in t)
+        finger_bones={n for n in domains.get(code[0]+'arm',set()) if any(label in n for label in ('fngr','finger','thumb'))} if code in ('ra','rh','la','lh') else set()
+        def finger_vertices(meshes):
+            # Include mixed palm/finger weights. Checking only 100%-weighted
+            # triangles misses bridges that can leave fingertips on the corpse.
+            return {(name,cut.key(v['p'])) for name, triangles in meshes.items()
+                    for triangle in triangles for v in triangle
+                    if any(b.lower() in finger_bones and w>.01 for b,w in v['w'])}
+        source_fingers=finger_vertices(inputs) if finger_bones else set()
+        def repair_wrist_seam(meshes, origin):
+            if code not in ('rh','lh') or not finger_bones:return
+            forearm = lookup[code[0]+'forearm_g']
+            for name, triangles in meshes.items():
+                for triangle in triangles:
+                    for v in triangle:
+                        if not v.get('cut_intersection') or abs((v['p']-origin).dot(axis))>=1e-6:
+                            continue
+                        if not any(b.lower() in finger_bones for b,w in v['w']):
+                            continue
+                        combined=collections.defaultdict(float)
+                        for bone, weight in v['w']:
+                            combined[forearm if bone.lower() in finger_bones else bone] += weight
+                        v['w']=cut.weights(combined)
         def verify_fingers(kept,detached):
             if not finger_bones:return
-            assert not any(pure_finger(t) for tt in kept.values() for t in tt),(body,code,'retained fingers')
-            assert sum(pure_finger(t) for tt in detached.values() for t in tt)>=sum(pure_finger(t) for tt in inputs.values() for t in tt),(body,code,'missing detached fingers')
+            assert not finger_vertices(kept),(body,code,'retained finger weights')
+            assert source_fingers <= finger_vertices(detached),(body,code,'missing detached finger vertices')
         if code == 'he' and not embedded:
             try:
                 rings = external_neck(inputs, pos('headhook'))
@@ -287,6 +321,11 @@ def prepare(body, model):
             for origin in origins:
                 try:
                     kept, detached, rings = split(inputs, origin, axis, code, domains)
+                    # A clipped edge can inherit thumb influence from the
+                    # far endpoint. The new seam follows the forearm; actual
+                    # source finger vertices keep their original weights.
+                    repair_wrist_seam(kept, origin)
+                    repair_wrist_seam(detached, origin)
                     verify_fingers(kept,detached)
                     break
                 except (AssertionError, ValueError) as error:
@@ -297,7 +336,8 @@ def prepare(body, model):
         verify_fingers(kept,detached)
         entry = {'anchor': lookup[anchor.lower()], 'origin': list(frames[lookup[anchor.lower()]].inverted() @ origin),
                  'axis': list((frames[lookup[anchor.lower()]].to_3x3().inverted() @ axis).normalized()),
-                 'external_head': code == 'he' and not embedded, 'rings': list(map(len,rings)), 'sides': {}}
+                 'external_head': code == 'he' and not embedded, 'rings': list(map(len,rings)),
+                 'finger_vertices': len(source_fingers), 'sides': {}}
         for side, meshes in (('c',kept),('l',detached)):
             candidate = copy.deepcopy(model)
             candidate.name = 'k1c'+hashlib.sha256((body+code+side).encode()).hexdigest()[:12]
@@ -322,6 +362,8 @@ def prepare(body, model):
                 head=bool(ancestry & domains['head'])
                 upper=bool(ancestry & (domains['rarm']|domains['larm']|domains['head'])) or frames[n.name].translation.z>origin.z
                 removed=(code=='he' and head) or (code=='wa' and upper)
+                if finger_bones and ancestry & finger_bones:
+                    removed=True
                 # The native Gamorrean axe is part of the body, rather than a
                 # separately attached item. Keep it with its severed hand/arm.
                 if body=='c_gammorean' and n.name.lower()=='waraxe_001':
@@ -351,6 +393,12 @@ def prepare(body, model):
                         assert len(keys)==len(actual_keys)
                         assert max((abs(x-y) for k,l in zip(keys,actual_keys) for x,y in zip(k,l)),default=0)<1e-6,(body,code,a.name,channel,'animation values')
             actual={n.name:n for n in rig.nodes(back.root_node)}
+            if finger_bones:
+                def has_finger_skin(n):
+                    return any(b.lower() in finger_bones and w>.01 for weights in n.weights for b,w in weights)
+                saved_fingers=any(has_finger_skin(n) for n in actual.values()
+                                  if n.nodetype=='SKIN' and n.render)
+                assert saved_fingers == (bool(source_fingers) and side=='l'),(body,code,side,'exported finger weights')
             if body=='c_gammorean':
                 axe=next(n for name,n in actual.items() if name.lower()=='waraxe_001')
                 assert bool(axe.render)==((code in ('ra','rh','wa')) == (side=='l')),(body,code,side,'embedded axe ownership')
@@ -369,8 +417,8 @@ def prepare(body, model):
 def main():
     subprocess.run(['git','-C',str(ROOT),'check-ignore','--quiet',str(OUT/'assets')],check=True)
     (OUT/'assets').mkdir(exist_ok=True)
-    roster=json.loads((ROOT/'platforms/out/unnamed-melee-npcs/rig-report.json').read_text())
-    bodies=sorted({r['native'] for r in roster['rigs']})
+    catalog=json.loads((ROOT/'platforms/out/unnamed-melee-npcs/catalog-report.json').read_text())
+    bodies=sorted(rig.catalog_body_resources(catalog))
     report={'complete':False,'models':{},'failures':{},'provenance':{}}
     previous=OUT/'geometry-report.json'
     if previous.exists():
@@ -390,9 +438,10 @@ def main():
                 'source':{ext:hashlib.sha256(source.with_suffix(ext).read_bytes()).hexdigest() for ext in ('.mdl','.mdx')}}
         except (AssertionError,ValueError,KeyError,StopIteration) as error:
             report['failures'][body]=str(error);print('NPC_CUT_FAIL',body,str(error),flush=True)
-        report['complete']=len(report['models'])==len(bodies) and not report['failures']
         previous.write_text(json.dumps(report,indent=2))
         (OUT/'native-opening-closures.json').write_text(json.dumps(closure_gaps,indent=2))
+    report['complete']=set(report['models'])==set(bodies) and not report['failures']
+    previous.write_text(json.dumps(report,indent=2))
     print('NPC_CUT_PREPARATION',len(report['models']),len(bodies),'failures',len(report['failures']),flush=True)
     if report['complete']:
         rows=['2DA V2.0','','body source anchor cut retained detached slot px py pz ax ay az probability wholehead']

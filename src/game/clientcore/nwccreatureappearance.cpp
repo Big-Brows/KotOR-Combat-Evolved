@@ -7,6 +7,7 @@
 #include "exostring.h"
 #include "exoresman.h"
 #include "nwscreature.h"
+#include "nwsitem.h"
 #include "nwcanimbase.h"
 #include "appmanager.h"
 #include "clientexoapp.h"
@@ -261,8 +262,34 @@ int CSWCCreatureAppearance::RequestHeadAppearance(CCAppearanceInfo* pInfo)
 }
 
 // The model and texture resrefs for a B-type body, from the appearance table's per-variant columns.
+#if KOTOR1 && defined(K2_UI_PC)
+static bool IsFiberArmorModel(const CResRef& model)
+{
+    return model == "k1fiber_m" || model == "k1fiber_f";
+}
+
+static CResRef FiberArmorModel(CSWCCreature* wearer, const CCAppearanceInfo& appearance)
+{
+    auto* creature = wearer ? wearer->GetServerCreature() : nullptr;
+    const auto* armor = creature && creature->m_pInventory
+        ? creature->m_pInventory->GetItemInSlot(CSWInventory::SLOT_BODY) : nullptr;
+    if (!appearance.core.m_bArmorEquipped || !armor || !armor->m_sTag.CompareNoCase("g_a_class4006"))
+        return CResRef();
+    const CResRef model(appearance.core.m_nGender == GENDER_FEMALE ? "k1fiber_f" : "k1fiber_m");
+    return g_pExoResMan->Exists(model, RESTYPE_MDL, static_cast<unsigned int*>(nullptr)) ? model : CResRef();
+}
+#endif
+
 void CSWCCreatureAppearance::GetBTypeModelAndTextureResRef(CCAppearanceInfo* pInfo, CResRef* pModelOut, CResRef* pTextureOut)
 {
+#if KOTOR1 && defined(K2_UI_PC)
+    const auto fiber = FiberArmorModel(m_pCreature, *pInfo);
+    if (IsFiberArmorModel(fiber)) {
+        if (pModelOut) *pModelOut = fiber;
+        if (pTextureOut) *pTextureOut = CResRef();
+        return;
+    }
+#endif
     char szModelCol[7] = "ModelA";
     char szTexCol[5] = "TEXA";
 #if KOTOR1  // K1's appearance.2da has model/texture columns A..J only
@@ -450,6 +477,13 @@ int CSWCCreatureAppearance::CreateBTypeBody(unsigned char a, CCAppearanceInfo* p
         && (m_cachedBTypeVariant == pInfo->core.m_bTypeVariant)
         && (m_cachedBTypeNumber == pInfo->core.m_bTypeNumber)
         && (m_nGender == pInfo->core.m_nGender);
+#if KOTOR1 && defined(K2_UI_PC)
+    const auto* currentBody = m_pCreature->GetModel(CSWCAnimBase::ANIM_MODEL_BODY, 1);
+    const CExoString currentName(currentBody && currentBody->m_pModel ? currentBody->m_pModel->m_szName : "");
+    const bool wasFiber = IsFiberArmorModel(CResRef(currentName)) ||
+        (currentName.GetLength() == 15 && currentName.ComparePrefixNoCase(CExoString("k1b"), 3));
+    bSameAppearance = bSameAppearance && wasFiber == IsFiberArmorModel(sModelResRef);
+#endif
 
     int nResult;
     if (bSameAppearance)

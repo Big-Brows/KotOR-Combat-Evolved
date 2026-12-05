@@ -46,7 +46,7 @@ void MeleeHitProbeTick() {
     if(stage==1 && ticks>=3) {
         if(!sandboxPanel){quit(false,"stats_panel");return;}
         struct UiCase {int faction;const char* label;int variant,cap,parry;};
-        for(const auto& c:{UiCase{3,"Dark Jedi (Lightsaber)",2,80,15},UiCase{13,"Sith Lord (Lightsaber)",0,100,35},UiCase{17,"Gamorrean (Gamorrean Battleaxe)",0,60,10}}) {
+        for(const auto& c:{UiCase{3,"Dark Jedi (Lightsaber)",2,80,15},UiCase{13,"Sith Lord (Lightsaber)",0,100,35},UiCase{18,"Gamorrean (Gamorrean Battleaxe)",0,60,10}}) {
             auto* p=sandboxPanel;p->SelectFaction(c.faction);int index=-1;
             for(int i=0;i<int(p->browser[c.faction].types.size());++i)if(p->browser[c.faction].types[i].label==c.label)index=i;
             if(index<0){quit(false,"stats_type");return;}p->SelectType(index);p->variant=c.variant;p->UpdatePreview();p->Refresh();

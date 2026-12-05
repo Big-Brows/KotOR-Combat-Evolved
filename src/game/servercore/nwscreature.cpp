@@ -2,6 +2,9 @@
 #include "CExoArrayListImpl.h"
 #include "nullname.h"
 #include "nwscreature.h"
+#if KOTOR1 && defined(K2_UI_PC)
+#include "port/k1engage.h"
+#endif
 #include "nwscriptconst.h"
 #include "nwmessagetypes.h"
 #include "enginevfx.h"
@@ -3580,6 +3583,52 @@ void CSWSCreature::ComputeArmourClass(CSWSItem* pItem, int a, int b)
     m_pStats->m_nACArmorBase = nArmourClass;
 }
 
+#if KOTOR1
+static bool IsOneHandedMeleeWeapon(const CSWSItem* item)
+{
+    if (!item)
+        return false;
+    switch (item->m_baseItem) {
+    case BASE_ITEM_LONG_SWORD:
+    case BASE_ITEM_SHORT_SWORD:
+    case BASE_ITEM_VIBRO_SWORD:
+    case BASE_ITEM_VIBRO_BLADE:
+    case BASE_ITEM_LIGHTSABER:
+    case BASE_ITEM_SHORT_LIGHTSABER:
+    case BASE_ITEM_STUN_BATON:
+    case BASE_ITEM_GAMMOREAN_BATTLEAXE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void GrantNpcTwoWeaponFighting(CSWSCreature& creature)
+{
+    auto* stats = creature.m_pStats;
+    if (stats->m_bIsPC || stats->HasFeat(FEAT_AMBIDEXTERITY))
+        return;
+    const auto* right = creature.m_pInventory->GetItemInSlot(CSWInventory::SLOT_RIGHTWEAPON);
+    if (!right)
+        return;
+    switch (right->m_baseItem) {
+    case BASE_ITEM_DOUBLE_BLADED_LIGHTSABER:
+    case BASE_ITEM_DOUBLE_BLADED_SWORD:
+    case BASE_ITEM_VIBRO_DOUBLE_BLADE:
+    case BASE_ITEM_WOOKIE_WARBLADE:
+    case BASE_ITEM_QUARTER_STAFF:
+    case BASE_ITEM_GHAFFI_STICK:
+        stats->AddFeat(FEAT_AMBIDEXTERITY);
+        return;
+    default:
+        break;
+    }
+    const auto* left = creature.m_pInventory->GetItemInSlot(CSWInventory::SLOT_LEFTWEAPON);
+    if (right != left && IsOneHandedMeleeWeapon(right) && IsOneHandedMeleeWeapon(left))
+        stats->AddFeat(FEAT_AMBIDEXTERITY);
+}
+#endif
+
 int CSWSCreature::EquipItem(unsigned int nSlot, CSWSItem* pItem, int a, int b, int c)
 {
     if (m_pInventory->GetItemInInventory(pItem) != 0)
@@ -3601,6 +3650,10 @@ int CSWSCreature::EquipItem(unsigned int nSlot, CSWSItem* pItem, int a, int b, i
 #endif
 
     m_pInventory->PutItemInSlot(nSlot, pItem);
+#if KOTOR1
+    if (nSlot == CSWInventory::SLOT_RIGHTWEAPON || nSlot == CSWInventory::SLOT_LEFTWEAPON)
+        GrantNpcTwoWeaponFighting(*this);
+#endif
     ComputeArmourClass(pItem, 1, 0);
     m_pStats->UpdateCombatInformation();
 
@@ -5397,6 +5450,20 @@ bool CSWSSpellScriptData::LoadData(CResGFF* pGff, CResStruct* pStruct)
     return true;
 }
 
+#if KOTOR1
+static void GrantMarlTwoWeaponFighting(CSWSCreature& creature)
+{
+    const auto source = creature.m_scriptVars.GetString(CExoString("K1_ENGAGE_SOURCE"));
+    // The original Taris UTC and its Sandbox copy.
+    if (!source.CompareNoCase("tar02_marl021") &&
+        !source.CompareNoCase("k1n740dfaf4a3ff"))
+        return;
+
+    creature.m_pStats->AddFeat(FEAT_AMBIDEXTERITY);
+    creature.m_pStats->AddFeat(FEAT_DOUBLE_WEAPON_FIGHTING);
+}
+#endif
+
 int CSWSCreature::LoadCreature(CResGFF* pGff, CResStruct* pStruct, int bFromSaveGame)
 {
     int bSuccess;
@@ -5455,6 +5522,9 @@ int CSWSCreature::LoadCreature(CResGFF* pGff, CResStruct* pStruct, int bFromSave
     PostProcess();
     LoadFollowInfo(pGff, pStruct);
     LoadObjectState(pGff, pStruct);
+#if KOTOR1
+    GrantMarlTwoWeaponFighting(*this);
+#endif
     return 1;
 }
 
@@ -5598,6 +5668,9 @@ float CSWSCreature::GetRunRate()
     float fRate = m_pStats->m_fRunRate * 1000.0f * GetMovementRateFactor(1);
     if (fRate < 1000.0f)
         fRate = 1000.0f;
+#if KOTOR1 && defined(K2_UI_PC)
+    if (K1EngageFastSandboxCreature(m_objectId)) fRate *= 1.2f;
+#endif
     return fRate;
 }
 
@@ -7524,6 +7597,9 @@ float CSWSCreature::GetWalkRate()
 {
     float fWalkRate = m_pStats->m_fWalkRate * 1000.0f;
     fWalkRate *= GetMovementRateFactor(1);
+#if KOTOR1 && defined(K2_UI_PC)
+    if (K1EngageFastSandboxCreature(m_objectId)) fWalkRate *= 1.2f;
+#endif
     if (!(fWalkRate <= 100.0f)) {
         unsigned long long nClientId =
             g_pAppManager->m_pClientExoApp->ServerToClientObjectId(m_objectId);
@@ -10958,7 +11034,15 @@ void CSWSCreature::EventHandler(unsigned int nEventType, unsigned long long nCal
 #if KOTOR1 && defined(K2_UI_PC)
         // Preserve the client body until its area unloads; server death, loot
         // transfer and object/AI removal below still run normally.
-        if(GetDead()!=0) SetKeepCorpse(1);
+        if (GetDead()!=0 && K1EngageIsAjuntaPall(this)) {
+            int fadeDelay=0;
+            g_pRules->m_p2DArrays->m_pAppearance->GetINTEntry(
+                m_appearance.m_headId,CExoString("FadeDelayOnDeath"),&fadeDelay);
+            SetFadeOutTime(fadeDelay>0?fadeDelay:2000);
+            SetKeepCorpse(0);
+            if (std::getenv("K1_AJUNTA_TEST"))
+                fprintf(stderr,"K1_AJUNTA_FADE actor=%llu delay=%d keep=0\n",m_objectId,fadeDelay>0?fadeDelay:2000);
+        } else if(GetDead()!=0) SetKeepCorpse(1);
         else
 #endif
         if (static_cast<int>(reinterpret_cast<uintptr_t>(pData)) == 0) {
@@ -11885,6 +11969,7 @@ int CSWSCreature::LoadFromTemplate(const CResRef& resRef, int flag)
     m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE"),CExoString(resRef.GetResRefStr()));
     if(auto* module=g_pAppManager->m_pServerExoApp->GetModule())
         m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE_MODULE"),module->GetModuleResourceName());
+    GrantMarlTwoWeaponFighting(*this);
 #endif
 
     Vector vPosition;
@@ -12469,6 +12554,9 @@ void CSWSCreature::ComputeAIStateOnAction(int nActionId, unsigned long long obje
 
 void CSWSCreature::PostProcess()
 {
+#if KOTOR1
+    GrantNpcTwoWeaponFighting(*this);
+#endif
     CServerAIMaster* pAIMaster = g_pAppManager->m_pServerExoApp->GetServerAIMaster();
     if (m_pStats->m_bIsPC == 1)
     {

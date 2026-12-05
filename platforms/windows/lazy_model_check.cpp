@@ -1,4 +1,3 @@
-// Updated for compact model loading on 2026-11-24; see docs/LOCAL_CHANGES.md.
 // Component/integration probe, separate from the shipping executable.
 #include "lazy_model.h"
 #include <filesystem>

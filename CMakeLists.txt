@@ -1,4 +1,3 @@
-# Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
 # Host-platform build of the engine (run cmake from the repo root; the ports live in platforms/, and
 # every build dir is platforms/out/<preset>).
 #

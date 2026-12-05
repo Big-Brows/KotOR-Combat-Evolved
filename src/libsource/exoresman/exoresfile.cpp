@@ -1,5 +1,3 @@
-// Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-// Updated for KotOR:CE v0.2 on 2026-11-24; see docs/LOCAL_CHANGES.md.
 // Accessors of the packed-file base and of the resource-image container. The container models
 // themselves live in CExoPackedFile.h and CExoKeyTableFormats.h.
 

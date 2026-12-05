@@ -24,6 +24,7 @@
 #include "serveranimation.h"
 #if KOTOR1 && defined(K2_UI_PC)
 #include "port/k1engage.h"
+#include "port/k1modern.h"
 #endif
 
 extern float g_fMouseSensitivity;
@@ -214,6 +215,12 @@ void CSWCModule::SetTimeOfDayState(unsigned char nState, unsigned int nMs) {
 }
 
 float CSWCModule::UpdateCameraCollision(float fParam1, float fParam2) {
+#if KOTOR1 && defined(K2_UI_PC)
+    // The custom orbit behaviors already resolve a safe eye. Applying the
+    // legacy chase-camera distance correction also retracts their boom.
+    if (K1ModernExploring() || K1EngageActive())
+        return 0.f;
+#endif
     if (m_bFindClearView != 0) {
         return fParam2;
     }
@@ -845,6 +852,7 @@ float CSWCModule::UpdateNormalCameraCollision(float fDeltaTime, float fDistDelta
     if (!(fSq > 0.0f)) return fDistDelta;
 
     CHitInfo cHitInfo(0, ~CHitInfo::kMaterialTrigger, 0);
+    cHitInfo.m_bSkipCameraLightShafts = 1;
     Vector vDir = normalize(vDelta);
     float fPushDist = g_fMaxDist;   // only the push casts below use it
 
@@ -886,15 +894,15 @@ float CSWCModule::UpdateNormalCameraCollision(float fDeltaTime, float fDistDelta
     // when nothing blocks it.
     if (fDistDelta < 0.0f) {
         bool bPushHit;
-        cHitInfo.Reset(0, ~CHitInfo::kMaterialTrigger, 0);
+        cHitInfo.ResetCameraTrace();
         cHitInfo.m_bSkipObjects = 1;
         if (pScene->HitCheck(vCamEnd, vStart - vDir * fPushDist, &vHit1, &cHitInfo) == 0) {
-            cHitInfo.Reset(0, ~CHitInfo::kMaterialTrigger, 0);
+            cHitInfo.ResetCameraTrace();
             cHitInfo.m_bSkipObjects = 1;
             bPushHit = (pScene->HitCheck(vStart - vDir * fPushDist, vCamEnd, &vHit2, &cHitInfo) != 0);
         } else {
             vHit1 = vHit1 + vDir * 0.001f;
-            cHitInfo.Reset(0, ~CHitInfo::kMaterialTrigger, 0);
+            cHitInfo.ResetCameraTrace();
             cHitInfo.m_bSkipObjects = 1;
             bPushHit = (pScene->HitCheck(vHit1, vCamEnd, &vHit2, &cHitInfo) != 0);
         }
@@ -914,15 +922,15 @@ SHOT:
     // The camera is inside the clip, so push it out along the direction, or fall back to the
     // persisted distance window.
     bool bSecond;
-    cHitInfo.Reset(0, ~CHitInfo::kMaterialTrigger, 0);
+    cHitInfo.ResetCameraTrace();
     cHitInfo.m_bSkipObjects = 1;
     if (pScene->HitCheck(vCamEnd, vStart, &vHit1, &cHitInfo) == 0) {
-        cHitInfo.Reset(0, ~CHitInfo::kMaterialTrigger, 0);
+        cHitInfo.ResetCameraTrace();
         cHitInfo.m_bSkipObjects = 1;
         bSecond = (pScene->HitCheck(vStart, vCamEnd, &vHit2, &cHitInfo) != 0);
     } else {
         vHit1 = vHit1 - vDir * 0.001f;
-        cHitInfo.Reset(0, ~CHitInfo::kMaterialTrigger, 0);
+        cHitInfo.ResetCameraTrace();
         cHitInfo.m_bSkipObjects = 1;
         bSecond = (pScene->HitCheck(vHit1, vCamEnd, &vHit2, &cHitInfo) != 0);
     }
@@ -941,7 +949,7 @@ SHOT:
             fHit = 0.0f;
         } else {
             bool bR;
-            cHitInfo.Reset(0, ~CHitInfo::kMaterialTrigger, 0);
+            cHitInfo.ResetCameraTrace();
             cHitInfo.m_bSkipObjects = 1;
             if (m_pCamera->GetDist() < fOldDist) {
                 bR = (pScene->HitCheck(vCamEnd, vStart - vDir * fOldDist, &vHit1, &cHitInfo) != 0);
@@ -1148,6 +1156,7 @@ float CSWCModule::UpdatePushCameraCollision(float fDeltaTime, float fDistDelta) 
     if (!(fSq > 0.0f)) return fDistDelta;
 
     CHitInfo cHitInfo(0, ~CHitInfo::kMaterialTrigger, 0);
+    cHitInfo.m_bSkipCameraLightShafts = 1;
     Vector vHit = Vector{0.0f, 0.0f, 0.0f};
     Vector vDir = normalize(vDelta);
     static Vector vLastPos;         // Vector's default constructor is non-trivial: dynamic init
@@ -1183,7 +1192,7 @@ float CSWCModule::UpdatePushCameraCollision(float fDeltaTime, float fDistDelta) 
     bool bMoved = false;
 
     // Casts from the destination outward; if the cast resolves, the clip distance is final.
-    cHitInfo.Reset(0, ~CHitInfo::kMaterialTrigger, 0);
+    cHitInfo.ResetCameraTrace();
     cHitInfo.m_bSkipObjects = 1;
     if (pScene->HitCheck(vStart, vCamEnd, &vHit, &cHitInfo) != 0) {
         // The shot resolved, so the hit distance is final; persist the window distance.
@@ -1202,7 +1211,7 @@ float CSWCModule::UpdatePushCameraCollision(float fDeltaTime, float fDistDelta) 
             fHit = 0.0f;
         } else {
             bool bR;
-            cHitInfo.Reset(0, ~CHitInfo::kMaterialTrigger, 0);
+            cHitInfo.ResetCameraTrace();
             cHitInfo.m_bSkipObjects = 1;
             if (m_pCamera->GetDist() < fOldDist) {
                 bR = (pScene->HitCheck(vCamEnd, vStart - vDir * fOldDist, &vHit, &cHitInfo) != 0);
@@ -1291,6 +1300,9 @@ float CSWCModule::SetAnimatedCamera(unsigned short nAnimation, float fFOV, unsig
     if (oid == OBJECT_INVALID || m_pAnimatedCameraModel == 0) {
         return 0.0f;
     }
+#if KOTOR1 && defined(K2_UI_PC)
+    K1EngageEndForScene();
+#endif
 
     if (g_pAppManager->m_pClientExoApp->GetClientOptions()->m_nCameraMode == CClientOptions::CAMERA_MODE_ON_A_STICK) {
         CSWCameraOnAStick* pOnAStick = static_cast<CSWCameraOnAStick*>(m_pCamera->GetBehavior(BEHAVIOR_CAMERA_ON_A_STICK));
@@ -1792,6 +1804,7 @@ void CSWCModule::UpdateCameraModeSW(float fDeltaTime) {
 
 int CSWCModule::FindClearView(float fDeltaTime, float* pfYaw, float* pfPitch) {
     CHitInfo hitInfo(0, ~CHitInfo::kMaterialTrigger, 0);
+    hitInfo.m_bSkipCameraLightShafts = 1;
     CHitInfo* pHitInfo = &hitInfo;
 
     Vector vCamPos = {0.0f, 0.0f, 0.0f};
@@ -1855,7 +1868,7 @@ int CSWCModule::FindClearView(float fDeltaTime, float* pfYaw, float* pfPitch) {
         return 0;
 
     // Try the reflected position, 180 degrees around the target.
-    pHitInfo->Reset(0, ~CHitInfo::kMaterialTrigger, 0);
+    pHitInfo->ResetCameraTrace();
     pHitInfo->m_bSkipObjects = 1;
 
     vReflected.x = vTargetPos.x - (vCamPos.x - vTargetPos.x);
@@ -1869,7 +1882,7 @@ int CSWCModule::FindClearView(float fDeltaTime, float* pfYaw, float* pfPitch) {
     }
 
     // Try a position rotated 90 degrees from the target.
-    pHitInfo->Reset(0, ~CHitInfo::kMaterialTrigger, 0);
+    pHitInfo->ResetCameraTrace();
     pHitInfo->m_bSkipObjects = 1;
 
     vRotated.x = vTargetPos.x - (vCamPos.y - vTargetPos.y);
@@ -1883,7 +1896,7 @@ int CSWCModule::FindClearView(float fDeltaTime, float* pfYaw, float* pfPitch) {
     }
 
     // Finally the unreflected camera position again.
-    pHitInfo->Reset(0, ~CHitInfo::kMaterialTrigger, 0);
+    pHitInfo->ResetCameraTrace();
     pHitInfo->m_bSkipObjects = 1;
 
     if (!pScene->HitCheck(vCamPos, vTargetPos, &vOutPos, pHitInfo)) {

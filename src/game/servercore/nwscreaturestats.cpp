@@ -3,6 +3,10 @@
 #include "k2stdint.h"
 #include "Achievements.h"
 #include "nwscreaturestats.h"
+#if KOTOR1 && defined(K2_UI_PC)
+#include "port/k1engage.h"
+#include "k1sandboxmodule.h"
+#endif
 #include "nwscriptconst.h"
 #include "Log_Base2.h"
 #include "nwupdatestats.h"
@@ -1164,9 +1168,15 @@ int CSWSCreatureStats::ResolveSpecialAttackDamageBonus(CSWSCreature* pTarget)
         break;
     case FEAT_FORCE_JUMP_ADVANCED:
         nRes = 2;
+#if defined(K2_UI_PC)
+        if(K1EngageEnabled())nRes += 2;
+#endif
         break;
     case FEAT_FORCE_JUMP_MASTERY:
         nRes = 4;
+#if defined(K2_UI_PC)
+        if(K1EngageEnabled())nRes += 4;
+#endif
         break;
     }
 #else
@@ -1232,9 +1242,15 @@ int CSWSCreatureStats::ResolveSpecialAttackAttackBonus(CSWSCreature* pTarget)
         break;
     case FEAT_FORCE_JUMP_ADVANCED:
         nBonus = 2;
+#if defined(K2_UI_PC)
+        if(K1EngageEnabled())nBonus = 0;
+#endif
         break;
     case FEAT_FORCE_JUMP_MASTERY:
         nBonus = 4;
+#if defined(K2_UI_PC)
+        if(K1EngageEnabled())nBonus = 0;
+#endif
         break;
     }
     return nBonus;
@@ -2592,6 +2608,19 @@ void CSWSCreatureStats::UpdateCombatInformation()
 }
 
 // The total damage bonus for the current attack.
+#if KOTOR1 && defined(K2_UI_PC)
+static int DuelingDamageBonus(CSWSCreatureStats& stats) {
+    auto* inventory=stats.m_pOwner->m_pInventory;
+    auto* weapon=inventory->GetItemInSlot(CSWInventory::SLOT_RIGHTWEAPON);
+    const auto* base=weapon?weapon->GetBaseItem():nullptr;
+    if(!base || inventory->GetItemInSlot(CSWInventory::SLOT_LEFTWEAPON) ||
+       (base->m_weaponWieldType!=CSWBaseItem::WEAPON_WIELD_ONE_HANDED &&
+        base->m_weaponWieldType!=CSWBaseItem::WEAPON_WIELD_PISTOL))return 0;
+    if(stats.HasFeat(CSWSCreatureStats::FEAT_MASTER_DUELING))return 3;
+    if(stats.HasFeat(CSWSCreatureStats::FEAT_ADVANCED_DUELING))return 2;
+    return stats.HasFeat(CSWSCreatureStats::FEAT_DUELING)?1:0;
+}
+#endif
 char CSWSCreatureStats::GetDamageBonus(CSWSCreature* pCreature, int bWieldingOffhand, int a3)
 {
     K2_UNUSED(a3);
@@ -2707,6 +2736,10 @@ char CSWSCreatureStats::GetDamageBonus(CSWSCreature* pCreature, int bWieldingOff
             ->m_sDamageDebugText = sLog + sBonus;
     }
 
+#if KOTOR1 && defined(K2_UI_PC)
+    if(K1EngageEnabled())
+        nBonus += DuelingDamageBonus(*this) + (GetWeaponFocus(pWeapon)!=0);
+#endif
     int nSpecial = ResolveSpecialAttackDamageBonus(pCreature);
     if (nSpecial != 0)
     {
@@ -2857,6 +2890,9 @@ int CSWSCreatureStats::GetRangedAttackBonus(int a1, int a2, int a3)
     }
     int nDex = GetDEXMod(0);
     int bFocus = (GetWeaponFocus(pItem) != 0);
+#if KOTOR1 && defined(K2_UI_PC)
+    if(K1EngageEnabled())bFocus=0;
+#endif
     int nTier = 0;
 #if !KOTOR1  // K1 has no feat tier chain here.
     if (HasFeat(FEAT_TARGETING_10) != 0)
@@ -2906,6 +2942,9 @@ int CSWSCreatureStats::GetRangedAttackBonus(int a1, int a2, int a3)
         else
             nDual = HasFeat(FEAT_DUELING);
     }
+#if KOTOR1 && defined(K2_UI_PC)
+    if(K1EngageEnabled())nDual=0;
+#endif
     return nTotal + nDual;
 }
 
@@ -2936,6 +2975,9 @@ int CSWSCreatureStats::GetMeleeAttackBonus(int a1, int a2, int a3, int a4)
         nDex = 0;
     }
     int bFocus = (GetWeaponFocus(pItem) != 0);
+#if KOTOR1 && defined(K2_UI_PC)
+    if(K1EngageEnabled())bFocus=0;
+#endif
     int nTier = 0;
 #if !KOTOR1  // K1 has no lightsaber tier.
     if (pItem != 0 && pItem->IsLightsaber()) {
@@ -3020,6 +3062,9 @@ int CSWSCreatureStats::GetMeleeAttackBonus(int a1, int a2, int a3, int a4)
         else
             nDual = HasFeat(FEAT_DUELING);
     }
+#if KOTOR1 && defined(K2_UI_PC)
+    if(K1EngageEnabled())nDual=0;
+#endif
     return nTotal + nDual;
 }
 
@@ -3252,6 +3297,9 @@ int CSWSCreatureStats::GetAttackModifierVersus(CSWSCreature* pTarget)
                 nDuelFeat = FEAT_DUELING;
         }
     }
+#if KOTOR1 && defined(K2_UI_PC)
+    if(K1EngageEnabled()) {nDueling=0;nDuelFeat=0;}
+#endif
     pAttack->m_attack.m_nDuelingBonus = static_cast<unsigned char>(nDueling);
     pAttack->m_attack.m_nDuelingFeat = nDuelFeat;
     if (g_bEnableCombatDebugging != 0 && nSpecial != 0)
@@ -3393,6 +3441,9 @@ int CSWSCreatureStats::GetAttackModifierVersus(CSWSCreature* pTarget)
     }
 
     int bFocus = (GetWeaponFocus(pWeapon) != 0);
+#if KOTOR1 && defined(K2_UI_PC)
+    if(K1EngageEnabled())bFocus=0;
+#endif
     pAttack->m_attack.m_nWeaponFocusBonus = static_cast<unsigned char>(bFocus);
 #if KOTOR1
 // K1: weapon focus only; no lightsaber focus, targeting, Crush Opposition, Inspire Followers,
@@ -7656,13 +7707,17 @@ int64_t CSWSCreatureStats::ReadStatsFromGff(CResGFF* pGFF, CResStruct* pStruct,
     m_nFortSaveBonus = static_cast<signed char>(pGFF->ReadFieldSHORT(pStruct, const_cast<char*>("fortbonus"), success, m_nFortSaveBonus));
     m_nReflexSaveBonus = static_cast<signed char>(pGFF->ReadFieldSHORT(pStruct, const_cast<char*>("refbonus"), success, m_nReflexSaveBonus));
 
-    if (m_bIsPC != 0) {
-        CResList lvlStatList;
-        pGFF->GetList(&lvlStatList, pStruct, const_cast<char*>("LvlStatList"));
+    CResList lvlStatList{};
+    const auto hasLevelHistory = pGFF->GetList(&lvlStatList, pStruct, const_cast<char*>("LvlStatList"));
+    if (m_bIsPC != 0
+#if KOTOR1 && defined(K2_UI_PC)
+        || (hasLevelHistory && K1IsSandboxModule(g_pAppManager->m_pServerExoApp->GetModuleName()))
+#endif
+    ) {
         for (int64_t n = 0; n < GetLevel(0); n++) {
             CSWLevelStats* pLvlStats;
             if (n == 0) {
-                pLvlStats = GetLevelStats(0);
+                pLvlStats = m_levelStats.m_pArray[0];
             } else {
                 pLvlStats = new CSWLevelStats();
                 m_levelStats.Add(pLvlStats);
@@ -8194,13 +8249,21 @@ void CSWSCreatureStats::SaveClassInfo(CResGFF* pGFF, CResStruct* pStruct)
         }
     }
 
-    if (m_bIsPC != 0 && g_pAppManager->m_pServerExoApp->GetPartyTable()->m_nControlledNPC == -1) {
+    if ((m_bIsPC != 0 && g_pAppManager->m_pServerExoApp->GetPartyTable()->m_nControlledNPC == -1)
+#if KOTOR1 && defined(K2_UI_PC)
+        || (m_levelStats.m_count == GetLevel(0) &&
+            g_pAppManager->m_pServerExoApp->GetPartyTable()->GetNPCID(m_pOwner->m_objectId) >= 0 &&
+            K1IsSandboxModule(g_pAppManager->m_pServerExoApp->GetModuleName()))
+#endif
+    ) {
         CResList lvlStatList;
         pGFF->AddList(&lvlStatList, pStruct, const_cast<char*>("LvlStatList"));
         for (int64_t n = 0; n < GetLevel(0); n++) {
-            CSWLevelStats* pLvl = GetLevelStats(static_cast<unsigned char>(n));
+            CSWLevelStats* pLvl = n < m_levelStats.m_count ? m_levelStats.m_pArray[n] : nullptr;
             CResStruct lvlElem;
             pGFF->AddListElement(&lvlElem, &lvlStatList, 0);
+            if (!pLvl)
+                continue;
             if (n != 0 && pLvl->m_nAbilityScoreIncrease != 6)
                 pGFF->WriteFieldBYTE(&lvlElem, pLvl->m_nAbilityScoreIncrease, const_cast<char*>("LvlStatAbility"));
             pGFF->WriteFieldBYTE(&lvlElem, pLvl->m_nHitPointGain, const_cast<char*>("LvlStatHitDie"));

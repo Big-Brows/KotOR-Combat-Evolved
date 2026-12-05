@@ -1,6 +1,4 @@
-// Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-// Updated for KotOR:CE v0.2 on 2026-11-24; see docs/LOCAL_CHANGES.md.
-// Updated for compact model loading on 2026-11-24; see docs/LOCAL_CHANGES.md.
+#include "k1sandboxmodule.h"
 #include "port/k1engage.h"
 #include <set>
 #if KOTOR1 && defined(K2_UI_PC)
@@ -11,6 +9,8 @@
 #include "k1groundmove.h"
 #include "port/k1jkanav.h"
 #include "port/k1jkaai.h"
+#include "port/k1modern.h"
+#include "port/k2qolapi.h"
 #include "port/aslglapi.h"
 #include "k1sabercontact.h"
 #include "k1attackdeflection.h"
@@ -35,6 +35,7 @@
 #include "factionmanager.h"
 #include "nwscreature.h"
 #include "nwsarea.h"
+#include "nwsdoor.h"
 #include "swsroom.h"
 #include "swroomsurfacemesh.h"
 #include "nwseffect.h"
@@ -47,6 +48,9 @@
 #include "nwcvisualeffect.h"
 #include "nwsaiaction.h"
 #include "nwscriptconst.h"
+#include "nwscript.h"
+#include "globalvartables.h"
+#include "enginevfx.h"
 #include "strref.h"
 #include "clientoptions.h"
 #include "serverexoappinternal.h"
@@ -101,6 +105,7 @@ struct SDL_RWops;
 CAurObject* NewCAurObject(char*,char*,SDL_RWops*,SDL_RWops*);
 
 int GetOffset64(int nOffset,int nType);
+Animation* FindAnimation(Model* model,char* name);
 void AurGUIGetScreenSize(int& width,int& height);
 extern int g_bMouseCameraRotateToggle;
 extern int g_bMouseCameraRotateToggleIos;
@@ -181,6 +186,7 @@ unsigned long long previousBladeWeapon=OBJECT_INVALID;
 unsigned long long poseRevision=0,contactRevision=0;
 int resumeFrames = 0;
 bool keyW=false,keyS=false,keyA=false,keyD=false,keyShift=false;
+bool EngageWalkRequested() { return k1qol_toggle_walk() ? K1ToggleWalkActive() : keyShift; }
 int requestedDirection=0;
 bool requestedBackLeft=false;
 bool swingBackLeft=false;
@@ -191,7 +197,7 @@ int victorySwingSerial=-1;
 float aimYaw=0,aimPitch=0;
 float nativeCameraHeadHeight=0,nativeCameraFollowHeight=0;
 // User-reviewed framing adjustment for Engage's closer orbit, in metres.
-constexpr float engageCameraHeightTrim=-.25f;
+constexpr float engageCameraHeightTrim=-.50f;
 constexpr float engageOrbitRadius=3.0f;
 // Leave clearance below the collision volume, not just below the camera eye.
 constexpr float engageCameraFloorMargin=.20f;
@@ -244,9 +250,10 @@ struct NpcPlayback {
     std::string nativeResource="n_sithsoldier";
     PosePlayback pose;
     UtilityPoseBlend utilityBlend;
-    std::vector<BodyPose> nativeIdle,staffGuard;
+    std::vector<BodyPose> nativeIdle,staffGuard,malakGuard;
     unsigned int authoredHeadReported=0;
     bool staff=false,dual=false,red=false,blue=false;
+    int singleStance=0;
     int blueFrom=-1;
     int redFrom=-1;
     unsigned long long target=OBJECT_INVALID;
@@ -259,7 +266,7 @@ struct NpcPlayback {
     long long updated=0,movingUntil=0;
     unsigned short moveGroup=0;
     bool hasMove=false,intentWalk=false,visible=false;
-    bool meleeAttackWalk=false,attackWalkOK=true;
+    bool meleeAttackWalk=false,attackWalkOK=true,allowMeleeWalk=true;
     int attackWalkSamples=0,attackWalkMoving=0,attackWalkCooldown=0,attackWalkExits=0,attackWalkChase=0;
     float attackWalkMaxSpeed=0;
     std::shared_ptr<K1JkaNav::Navigator> navigator;
@@ -284,7 +291,36 @@ struct NpcPlayback {
     float idleError=0,maximumLegYaw=0,maximumGripError=0;
     const char* decision="hold";
     bool requested=false,attacking=false,hit=false,bladeValid=false;
-    bool ranged=false,rifle=false;
+    bool ranged=false,rifle=false,nativeGun=false,nativeMelee=false,fixedDroid=false;
+    long long gunMeleeRetryAt=0;
+    int gunAmmo=100,gunCapacity=100,gunMode=0,gunCost=5;
+    long long gunRegenTick=100000;
+    long long gunRegenAt=0,gunReleaseAt=0;
+    bool gunCharging=false,gunFollowup=false;
+    bool gunRecovering=false;
+    bool gunRetreating=false;
+    long long gunRetreatAt=0;
+    int gunGait=-1;
+    std::string gunGaitClip;
+    unsigned long long gunLeft=OBJECT_INVALID;
+    struct GunEffects {
+        SafePointer<CAurObject> models[2];
+        std::unique_ptr<CExoSoundSource> sound;
+        void Clear() {
+            if(sound) {sound->Stop();sound.reset();}
+            for(auto& model:models) {
+                if(model.m_pObject) delete static_cast<Gob*>(model.m_pObject);
+                model=nullptr;
+            }
+        }
+        ~GunEffects() {Clear();}
+    };
+    std::shared_ptr<GunEffects> gunEffects;
+    std::shared_ptr<CSWCAnimBase> gunPoseSampler;
+    std::string gunPoseClip;
+    long long gunPoseStart=0,gunPoseEnd=0;
+    long long gunPoseDischarge=0;
+    float gunPoseFireTime=0.f;
     int weaponClass=-1;
     int chainDecisionSerial=-1;bool continueChain=true;
     bool parrying=false,closeGuard=false;
@@ -307,6 +343,7 @@ struct NpcPlayback {
     unsigned long long revision=0,contactRevision=0;
 };
 bool NpcWalking(const NpcPlayback& npc) {
+    if (!npc.ranged && !npc.allowMeleeWalk) return false;
     return npc.requested && (npc.parrying || npc.closeGuard || npc.intentWalk || (!npc.ranged && npc.meleeAttackWalk));
 }
 bool NpcGuarding(const NpcPlayback& npc) {
@@ -361,10 +398,61 @@ std::unordered_map<unsigned long long,NpcPlayback> npcPlayback;
 bool ArenaDarkJedi() {return std::getenv("K1_ENGAGE_DARK_JEDI")!=nullptr;}
 std::unordered_set<unsigned long long> sandboxNativeActors;
 bool NativeSandboxActor(CSWSCreature* actor){return actor && sandboxNativeActors.count(actor->m_objectId)!=0;}
+bool SandboxSelkath(CSWSCreature* actor) {
+    if (!NativeSandboxActor(actor)) return false;
+    const int appearance = actor->m_pStats->m_nAppearanceType;
+    return appearance == 40 || appearance == 259 || appearance == 260 ||
+           appearance == 335 || appearance == 336;
+}
+bool IsMalak(CSWSCreature* actor) {
+    return actor && (!_stricmp(actor->m_sTag.CStr(),"DarthMalak400") ||
+                     !_stricmp(actor->m_sTag.CStr(),"sta_45darthmalak"));
+}
 #include "k1npccombatpolicy.h"
+bool EndarSpireModule(const CExoString& module) {
+    return module.CompareNoCase("end_m01aa") || module.CompareNoCase("end_m01ab");
+}
+bool IsTrask(CSWSCreature* actor) {
+    return actor && !_stricmp(actor->m_sTag.CStr(), "end_trask");
+}
+bool EngagePartyMember(CSWSCreature* actor) {
+    auto* server = g_pAppManager->m_pServerExoApp;
+    if (!actor || !actor->m_bInParty || !server) return false;
+    const auto module = server->GetModuleName();
+    return (IsTrask(actor) && EndarSpireModule(module)) ||
+        K1IsSandboxModule(module) || std::getenv("K1_ENGAGE_STORY");
+}
+bool PartyCombatProtected(CSWSCreature* actor) {
+    if (!actor) return false;
+    if (actor == ServerActor() || actor->m_bInParty ||
+        actor->m_bPlayerCharacter || actor->m_pStats->m_bIsPC) return true;
+    auto* server = g_pAppManager->m_pServerExoApp;
+    return server && server->GetPartyTable()->GetNPCID(actor->m_objectId) >= 0;
+}
+bool HasCompanionStancePreferences(CSWSCreature* actor) {
+    return EngagePartyMember(actor) &&
+        (IsTrask(actor) ||
+         g_pAppManager->m_pServerExoApp->GetPartyTable()->GetNPCID(actor->m_objectId) >= 0);
+}
+constexpr const char* companionMeleeStance = "K1_CONTROLLED_MELEE_STANCE";
+constexpr const char* companionBlasterStance = "K1_CONTROLLED_BLASTER_STANCE";
+int CompanionStancePreference(CSWSCreature* actor, const char* key) {
+    if (!HasCompanionStancePreferences(actor)) return -1;
+    const auto* value=actor->m_scriptVars.MatchIndex(CExoString(key),CSWSScriptVarTable::VARTYPE_INTEGER,0);
+    return value ? value->m_nInt : -1;
+}
+bool CombatDown(CSWSCreature* actor) {
+    return actor && (actor->GetDead() || actor->GetDeadTemp() ||
+                     actor->GetIsPCDying() || actor->GetCurrentHitPoints(0) <= 0);
+}
+bool FixedCompanionStances(CSWSCreature* actor) {
+    // Native K1 party appearance rows for T3-M4 and HK-47.
+    return actor && (actor->m_pStats->m_nAppearanceType == 2 ||
+                     actor->m_pStats->m_nAppearanceType == 3);
+}
 bool NativeConfiguredNpc(CSWSCreature* actor){
     if(!actor || actor==ServerActor())return false;
-    if(NativeSandboxActor(actor))return true;
+    if(NativeSandboxActor(actor) || EngagePartyMember(actor))return true;
     // Keep the separate authored arena fixtures on their established path.
     for(const auto& type:k1DarkJediTypes)if(!_stricmp(actor->m_sTag.CStr(),type.tag))return false;
     return std::getenv("K1_ENGAGE_STORY") || NpcCombatPolicy(actor).matched;
@@ -375,10 +463,14 @@ bool NativeNpcBluntType(int type) {
 CSWSItem* NativeNpcRightItem(CSWSCreature* actor) {
     return actor && actor->m_pInventory?actor->m_pInventory->GetItemInSlot(CSWInventory::SLOT_RIGHTWEAPON):nullptr;
 }
-bool NativeNpcMeleeEquipped(CSWSCreature* actor) {
-    auto* item=NativeNpcRightItem(actor);
+bool NpcMeleeItem(const CSWSItem* item) {
     return item && (SingleMeleeType(item->m_baseItem) || DoubleSwordType(item->m_baseItem) ||
         item->m_baseItem==BASE_ITEM_DOUBLE_BLADED_LIGHTSABER || NativeNpcBluntType(item->m_baseItem));
+}
+bool NativeNpcMeleeEquipped(CSWSCreature* actor) {return NpcMeleeItem(NativeNpcRightItem(actor));}
+bool NpcRangedEquipped(CSWSCreature* actor) {
+    auto* item=NativeNpcRightItem(actor);
+    return item && item->GetBaseItem() && item->GetBaseItem()->m_bRangedWeapon;
 }
 bool NativeNpcBlunt(CSWCCreature* actor) {
     if(!actor || (actor->GetServerCreature()!=ServerActor() && !NativeConfiguredNpc(actor->GetServerCreature())))return false;
@@ -399,13 +491,13 @@ bool NativeNpcAssets(const char* resource) {
     return resource && g_pExoResMan->Exists(CResRef(resource),RESTYPE_MDL,static_cast<unsigned int*>(nullptr)) &&
         g_pExoResMan->Exists(CResRef(resource),RESTYPE_MDX,static_cast<unsigned int*>(nullptr));
 }
-void LoadBodyRigTable(const char* resource,std::vector<NativeNpcRig>& rows) {
-    rows.clear();
+void LoadBodyRigTable(const char* resource,std::vector<NativeNpcRig>& rows,const char* onlyNative=nullptr) {
     if(!g_pExoResMan->Exists(CResRef(resource),RESTYPE_2DA,static_cast<unsigned int*>(nullptr)))return;
     C2DA table(CResRef(resource),0);if(!table.Load2DArray())return;
     for(int row=0;row<table.m_nRows && row<256;++row) {
         CExoString native,single,staff,dual;
         if(table.GetCExoStringEntry(row,CExoString("native"),&native) &&
+           (!onlyNative || !_stricmp(native.CStr(),onlyNative)) &&
            table.GetCExoStringEntry(row,CExoString("single"),&single) &&
            table.GetCExoStringEntry(row,CExoString("staff"),&staff) &&
            table.GetCExoStringEntry(row,CExoString("dual"),&dual))
@@ -418,16 +510,26 @@ void LoadBodyRigTable(const char* resource,std::vector<NativeNpcRig>& rows) {
         }
     }
 }
-void LoadNativeNpcRigs(){LoadBodyRigTable("k1npcrigs",nativeNpcRigs);}
+void LoadWearableRigs() {
+    LoadBodyRigTable("k1fiberrigs",wearableRigs);
+    LoadBodyRigTable("k1modrigs",wearableRigs);
+    LoadBodyRigTable("k1armorrigs",wearableRigs);
+    // Trask's uniform already has native NPC melee rigs. Use them when controlled too.
+    LoadBodyRigTable("k1npcrigs",wearableRigs,"n_repsold");
+}
+void LoadNativeNpcRigs(){
+    nativeNpcRigs.clear();
+    LoadBodyRigTable("k1npcrigs",nativeNpcRigs);
+}
 const NativeNpcRig* WearableRig(const char* native) {
     if(!native)return nullptr;
-    if(wearableRigs.empty() && g_pExoResMan)LoadBodyRigTable("k1armorrigs",wearableRigs);
+    if(wearableRigs.empty() && g_pExoResMan)LoadWearableRigs();
     for(const auto& r:wearableRigs)if(!_stricmp(native,r.native.c_str()))return &r;
     return nullptr;
 }
 const char* WearableNativeResource(const char* resource) {
     if(!resource)return nullptr;
-    if(wearableRigs.empty() && g_pExoResMan)LoadBodyRigTable("k1armorrigs",wearableRigs);
+    if(wearableRigs.empty() && g_pExoResMan)LoadWearableRigs();
     for(const auto& r:wearableRigs)for(const auto* name:{&r.native,&r.single,&r.red,&r.blue,&r.purple,&r.dual,&r.staff})
         if(!_stricmp(resource,name->c_str()))return r.native.c_str();
     return nullptr;
@@ -462,12 +564,51 @@ bool DualNpc(CSWSCreature* actor) {
     }
     return actor && (ActorSwordPair(actor) || (!ActorSingleSword(actor) && !ActorDoubleSword(actor) && NpcType(actor).dual));
 }
-bool RedNpc(CSWSCreature* actor) {return actor && !StaffNpc(actor) && !DualNpc(actor) && ((NativeSandboxActor(actor) && sandboxStances.count(actor->m_objectId)?sandboxStances[actor->m_objectId]:NativeConfiguredNpc(actor)?NpcCombatPolicy(actor).stance:NpcType(actor).red?1:NpcType(actor).blue?2:0)==1);}
-bool BlueNpc(CSWSCreature* actor) {return actor && !StaffNpc(actor) && !DualNpc(actor) && ((NativeSandboxActor(actor) && sandboxStances.count(actor->m_objectId)?sandboxStances[actor->m_objectId]:NativeConfiguredNpc(actor)?NpcCombatPolicy(actor).stance:NpcType(actor).red?1:NpcType(actor).blue?2:0)==2);}
+int MeleeStanceRank(CSWSCreature* actor,int stance);
+int NpcSingleStance(CSWSCreature* actor) {
+    if (!actor || StaffNpc(actor) || DualNpc(actor)) return 0;
+    const int companion=CompanionStancePreference(actor,companionMeleeStance);
+    if (companion>=0 && companion<4 && (companion==0 || MeleeStanceRank(actor,companion)))
+        return companion;
+    const auto selected = sandboxStances.find(actor->m_objectId);
+    if (!FixedCompanionStances(actor) && selected != sandboxStances.end() &&
+        selected->second >= 0 && selected->second < 4 &&
+        (selected->second == 0 || MeleeStanceRank(actor, selected->second)))
+        return selected->second;
+    const int preferred = (NativeConfiguredNpc(actor) || HasCompanionStancePreferences(actor)) ? NpcCombatPolicy(actor).stance :
+                          NpcType(actor).red ? 1 : NpcType(actor).blue ? 2 : 0;
+    const int appearance=actor->m_appearance.m_headId;
+    if (FixedCompanionStances(actor) ||
+        (!EngagePartyMember(actor) && (NamedTuning(actor).stance>=0 ||
+         appearance==68 || appearance==240 || appearance==241 || appearance==242)))
+        return preferred;
+    int stance = 0;
+    int rank = MeleeStanceRank(actor, 0);
+    for (int option : {2, 1, preferred}) {
+        const int known = MeleeStanceRank(actor, option);
+        if (option && known && known >= rank) {
+            stance = option;
+            rank = known;
+        }
+    }
+    return stance;
+}
+bool RedNpc(CSWSCreature* actor) {const int stance=NpcSingleStance(actor);return stance==1 || stance==3;}
+bool BlueNpc(CSWSCreature* actor) {return NpcSingleStance(actor)==2;}
 const char* NpcRigResource(const char* native,CSWSCreature* actor=nullptr) {
     if(NativeConfiguredNpc(actor)) {
         if(nativeNpcRigs.empty())LoadNativeNpcRigs();
         if(!NativeNpcMeleeEquipped(actor))return nullptr;
+        if (const auto* rig = WearableRig(native)) {
+            if (EngagePartyMember(actor) || NpcSingleStance(actor)==3 ||
+                !strncmp(rig->single.c_str(),"k1m",3)) {
+                const auto& selected = StaffNpc(actor) ? rig->staff :
+                    DualNpc(actor) ? rig->dual : NpcSingleStance(actor)==3 ? rig->purple : RedNpc(actor) ? rig->red :
+                    BlueNpc(actor) ? rig->blue : rig->single;
+                if (NativeNpcAssets(selected.c_str()))
+                    return selected.c_str();
+            }
+        }
         for(const auto& rig:nativeNpcRigs)if(!_stricmp(native,rig.native.c_str())) {
             const char* selected=(StaffNpc(actor)?rig.staff:DualNpc(actor)?rig.dual:RedNpc(actor)?rig.red:BlueNpc(actor)?rig.blue:rig.single).c_str();
             return NativeNpcAssets(selected)?selected:nullptr;
@@ -483,60 +624,184 @@ const char* NpcRigResource(const char* native,CSWSCreature* actor=nullptr) {
     if(!_stricmp(native,"n_darkjedim")) return "k1jadark";
     return nullptr;
 }
-struct SandboxActor {bool friendly=false;int commandable=1,passive=0;unsigned int meleeHits=0,dualDamageHands=0;};
+struct SandboxActor {bool friendly=false;int commandable=1,passive=0;unsigned int meleeHits=0,dualDamageHands=0,forceCasts=0;long long nextForceCast=0;int creaturePoiseDamage=0;bool fastCreature=false;bool nativeDroid=false,fixedDroid=false;};
 std::unordered_map<unsigned long long,SandboxActor> sandboxActors;
 bool sandboxAi=true,sandboxTargetPlayer=true,sandboxSession=false,sandboxReady=false,sandboxMenuOpen=false,sandboxTogglePending=false;
 unsigned long long sandboxArea=OBJECT_INVALID,lastSandboxSpawn=OBJECT_INVALID;
+bool NativeSandboxDroid(unsigned long long id) {
+    const auto entry=sandboxActors.find(id);
+    return entry!=sandboxActors.end() && entry->second.nativeDroid;
+}
+bool SandboxFixedDroid(unsigned long long id) {
+    const auto entry=sandboxActors.find(id);
+    return entry!=sandboxActors.end() && entry->second.fixedDroid;
+}
 bool SandboxIdle(CSWSCreature* actor){return actor && sandboxActors.count(actor->m_objectId) && !sandboxAi;}
-bool SandboxActorActive(CSWSCreature* actor){return actor && !actor->GetDead() && !SandboxIdle(actor);}
+bool SandboxActorActive(CSWSCreature* actor){return actor && !CombatDown(actor) && !SandboxIdle(actor);}
+bool CompanionCombatActive(CSWSCreature* actor) {
+    if (!EngagePartyMember(actor) || actor == ServerActor() || IsGamePaused())
+        return false;
+    const auto* gui=g_pAppManager->m_pClientExoApp->GetInGameGui();
+    if (!gui || gui->m_nGlobalDialogState || gui->m_dialogInputActive)
+        return false;
+    if (K1IsSandboxModule(g_pAppManager->m_pServerExoApp->GetModuleName()))
+        return sandboxAi;
+    // Native tutorial actions control Trask until real-time combat starts.
+    return !IsTrask(actor) || K1EngageEngaged();
+}
 CSWSCreature* SandboxTarget(CSWSCreature* actor,CSWSCreature* player) {
     if(!actor || !player || !SandboxActorActive(actor))return nullptr;
-    if(!sandboxActors.count(actor->m_objectId))return actor->GetReputation(player->m_objectId,0)<=10?player:nullptr;
+    if(!sandboxActors.count(actor->m_objectId) && !EngagePartyMember(actor) && !CombatDown(player))
+        return actor->GetReputation(player->m_objectId,0)<=10?player:nullptr;
     auto* area=static_cast<CSWSArea*>(actor->GetArea());if(!area || area!=player->GetArea())return nullptr;
     CSWSCreature* best=nullptr;float distance=40.f;
     for(int i=0;i<area->m_aObjectsByX.m_count;++i) {
         auto* other=g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(area->m_aObjectsByX.m_pArray[i]);
-        if(!other || other==actor || other->GetDead() || actor->GetReputation(other->m_objectId,0)>10)continue;
+        if(!other || other==actor || CombatDown(other) || actor->GetReputation(other->m_objectId,0)>10)continue;
         const float d=magnitude(actor->m_position-other->m_position);
         if(d<distance){best=other;distance=d;}
     }
     return best;
 }
 void SandboxTick();
+unsigned long long storySpiritId=OBJECT_INVALID;
+SandboxActor storySpiritCast;
+
+void StartForceOnlyCombat(CSWSCreature* actor, CSWSCreature* target, SandboxActor& cast) {
+    const auto now=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime();
+    if(now<cast.nextForceCast || actor->m_nState!=EFFECT_STATE_NONE || actor->m_pCombatRound->m_bRoundStarted ||
+       magnitude(target->m_position-actor->m_position)>8.f) return;
+    auto* area=static_cast<CSWSArea*>(actor->GetArea());
+    Vector impact;unsigned long long blocker=OBJECT_INVALID;
+    const Vector eye(0,0,1.5f);
+    if(!area->ClearLineOfSight(actor->m_position+eye,target->m_position+eye,&impact,&blocker,
+                              actor->m_objectId,target->m_objectId,1,0))return;
+    const int spells[]={FORCE_POWER_FORCE_STORM,FORCE_POWER_KILL,FORCE_POWER_FORCE_WAVE,FORCE_POWER_DEATH_FIELD};
+    const int spell=spells[cast.forceCasts%4];
+    actor->m_pStats->m_nCurrentForcePoints=actor->GetMaxForcePoints();
+    if(actor->AddCastSpellActions(spell,0,0,0,0,target->m_position,target->m_objectId,0,0,1,0,0,0,-1,0xff,0)) {
+        ++cast.forceCasts;
+        fprintf(stderr,"K1_AJUNTA_FORCE actor=%llu spell=%d casts=%u\n",actor->m_objectId,spell,cast.forceCasts);
+    }
+}
+
+void UpdateStorySpirit(CSWSCreature* player) {
+    if (!player || !player->GetArea() || IsGamePaused() || CombatDown(player))
+        return;
+    auto* server=g_pAppManager->m_pServerExoApp;
+    if (!server->GetModuleName().CompareNoCase("korr_m37aa"))
+        return;
+    auto* area=static_cast<CSWSArea*>(player->GetArea());
+    for (int i=0; i<area->m_aObjectsByX.m_count; ++i) {
+        auto* actor=server->GetCreatureByGameObjectID(area->m_aObjectsByX.m_pArray[i]);
+        if (NativeSandboxActor(actor) || !K1EngageIsAjuntaPall(actor) || CombatDown(actor) || !actor->m_bCommandable ||
+            actor->m_bPassiveAttackBehaviour || actor->GetReputation(player->m_objectId,0)>10 ||
+            actor->m_actionList.m_pInternal->m_nCount)
+            continue;
+        if (storySpiritId!=actor->m_objectId) {
+            storySpiritId=actor->m_objectId;
+            storySpiritCast={};
+        }
+        StartForceOnlyCombat(actor, player, storySpiritCast);
+    }
+}
+
 void StartNativeSandboxCombat(CSWSCreature* actor) {
     auto* player=ServerActor();
-    if(!NativeSandboxActor(actor) || !player || !sandboxAi || NativeNpcMeleeEquipped(actor) ||
-       actor->GetDead() || !actor->m_bCommandable || actor->m_bPassiveAttackBehaviour ||
-       actor->m_actionList.m_pInternal->m_nCount || !K1EngageEnemyAIActive(player->m_objectId))return;
-    if(auto* target=SandboxTarget(actor,player))
-        actor->AddAttackActions(target->m_objectId,0,1,0,0,0,0,1,SERVER_ANIMATION_ATTACK,1500,1,0,0,4,0);
+    if(!NativeSandboxActor(actor) || !player || !sandboxAi ||
+       (!NativeSandboxDroid(actor->m_objectId) && (NativeNpcMeleeEquipped(actor) || NpcRangedEquipped(actor))) ||
+       CombatDown(actor) || !actor->m_bCommandable || actor->m_bPassiveAttackBehaviour ||
+       actor->m_actionList.m_pInternal->m_nCount)return;
+    const bool forceOnly=NamedTuning(actor).forceOnly;
+    if(!forceOnly && !K1EngageEnemyAIActive(player->m_objectId))return;
+    if(!forceOnly && K1EngageSandboxMelee(actor))return;
+    if(NativeSandboxDroid(actor->m_objectId) && NpcRangedEquipped(actor))return;
+    auto* target=SandboxTarget(actor,player);
+    if(!target)return;
+    if (forceOnly) {
+        StartForceOnlyCombat(actor, target, sandboxActors.at(actor->m_objectId));
+        return;
+    }
+    actor->AddAttackActions(target->m_objectId,0,1,0,0,0,0,1,SERVER_ANIMATION_ATTACK,1500,1,0,0,4,0);
 }
 void PresentationProbeTick();
 void SandboxToggle();
 void SandboxSetAi(bool enabled);
 void SandboxUnload(unsigned long long areaId);
-struct SandboxNativeTemplate {std::string label,module,source,creature,faction,variantKey,indicator,model,look;int typeOrder=0;};
+struct SandboxNativeTemplate {std::string label,module,source,creature,faction,variantKey,indicator,model,look;int typeOrder=0,named=0,nativeDroid=0;};
 struct SandboxNativeGroup {std::string label;std::vector<SandboxNativeTemplate> variants;};
+void ReadyNamedNpcWeapon(CSWSCreature* actor) {
+    if(NativeNpcRightItem(actor))return;
+    auto* repository=actor->GetItemRepository(1);
+    for(unsigned int i=0;repository && i<repository->ItemListGetCount();++i) {
+        auto* item=repository->ItemListGetItem(i);
+        const auto* base=item?item->GetBaseItem():nullptr;
+        if(!base || !base->m_nWeaponType || (!base->m_bRangedWeapon && !NpcMeleeItem(item)))continue;
+        unsigned int slot=CSWInventory::SLOT_RIGHTWEAPON;
+        if(actor->CanEquipItem(item,&slot,0,0,0)!=CSWSCreature::CAN_EQUIP_NO &&
+           slot==CSWInventory::SLOT_RIGHTWEAPON && actor->RunEquip(item->m_objectId,slot,1))return;
+    }
+}
+void ReadyStorySherrukSabers(CSWSCreature* actor) {
+    if (!std::getenv("K1_ENGAGE_STORY") || actor->m_bInParty) return;
+    const auto origin=actor->m_scriptVars.GetString(CExoString("K1_ENGAGE_SOURCE"));
+    if (!origin.CompareNoCase("dan14_sherruk")) return;
+    const auto* story=FindStoryCombatTemplate(actor);
+    if (!story || story->alias!="k1n189508fee220") return;
+
+    // Use the sabers he already carries, so the encounter keeps its native loot.
+    auto* repository=actor->GetItemRepository(1);
+    if (!repository) return;
+    for (unsigned int slot:{CSWInventory::SLOT_RIGHTWEAPON,CSWInventory::SLOT_LEFTWEAPON}) {
+        const auto* held=actor->m_pInventory->GetItemInSlot(slot);
+        if (held && SaberType(held->m_baseItem)) continue;
+        for (unsigned int i=0;i<repository->ItemListGetCount();++i) {
+            auto* item=repository->ItemListGetItem(i);
+            if (!item || item->m_baseItem!=BASE_ITEM_LIGHTSABER) continue;
+            if (!actor->m_pStats->HasFeat(FEAT_WEAPON_PROFICIENCY_LIGHTSABER))
+                actor->m_pStats->AddFeat(FEAT_WEAPON_PROFICIENCY_LIGHTSABER);
+            if (actor->RunEquip(item->m_objectId,slot,1)) break;
+        }
+    }
+}
+
 std::vector<SandboxNativeGroup> sandboxNativeGroups;
 void LoadSandboxNativeCatalog() {
     LoadNativeNpcRigs();
     sandboxNativeGroups.clear();
-    if(!g_pExoResMan->Exists(CResRef("k1npcs"),RESTYPE_2DA,static_cast<unsigned int*>(nullptr)))return;
-    C2DA table(CResRef("k1npcs"),0);if(!table.Load2DArray())return;
-    for(int row=0;row<table.m_nRows && row<4096;++row) {
-        CExoString label,module,source,creature;
-        if(!table.GetCExoStringEntry(row,CExoString("label"),&label) ||
-           !table.GetCExoStringEntry(row,CExoString("module"),&module) ||
-           !table.GetCExoStringEntry(row,CExoString("source"),&source) ||
-           !table.GetCExoStringEntry(row,CExoString("template"),&creature) ||
-           !g_pExoResMan->Exists(CResRef(creature),RESTYPE_UTC,static_cast<unsigned int*>(nullptr)))continue;
-        if(sandboxNativeGroups.empty() || sandboxNativeGroups.back().label!=label.CStr())
-            sandboxNativeGroups.push_back({label.CStr(),{}});
-        sandboxNativeGroups.back().variants.push_back({label.CStr(),module.CStr(),source.CStr(),creature.CStr()});
-        auto& entry=sandboxNativeGroups.back().variants.back();
-        auto read=[&](const char* key,std::string& result){CExoString value;if(table.GetCExoStringEntry(row,CExoString(key),&value))result=value.CStr();};
-        read("faction",entry.faction);read("variant",entry.variantKey);read("indicator",entry.indicator);read("model",entry.model);read("look",entry.look);
-        table.GetINTEntry(row,CExoString("typeorder"),&entry.typeOrder);
+    for(const char* catalog:{"k1npcs","k1modnpcs"}) {
+        if(!g_pExoResMan->Exists(CResRef(catalog),RESTYPE_2DA,static_cast<unsigned int*>(nullptr)))continue;
+        C2DA table(CResRef(catalog),0);if(!table.Load2DArray())continue;
+        for(int row=0;row<table.m_nRows && row<4096;++row) {
+            CExoString label,module,source,creature;
+            if(!table.GetCExoStringEntry(row,CExoString("label"),&label) ||
+               !table.GetCExoStringEntry(row,CExoString("module"),&module) ||
+               !table.GetCExoStringEntry(row,CExoString("source"),&source) ||
+               !table.GetCExoStringEntry(row,CExoString("template"),&creature) ||
+               !g_pExoResMan->Exists(CResRef(creature),RESTYPE_UTC,static_cast<unsigned int*>(nullptr)))continue;
+            auto group=sandboxNativeGroups.end();
+            if(module=="mod") {
+                CExoString faction;
+                table.GetCExoStringEntry(row,CExoString("faction"),&faction);
+                group=std::find_if(sandboxNativeGroups.begin(),sandboxNativeGroups.end(),[&](const auto& candidate) {
+                    return candidate.label==label.CStr() && candidate.variants.front().module=="mod" &&
+                        candidate.variants.front().faction==faction.CStr();
+                });
+            } else if(!sandboxNativeGroups.empty() && sandboxNativeGroups.back().label==label.CStr()) {
+                group=std::prev(sandboxNativeGroups.end());
+            }
+            if(group==sandboxNativeGroups.end()) {
+                sandboxNativeGroups.push_back({label.CStr(),{}});
+                group=std::prev(sandboxNativeGroups.end());
+            }
+            group->variants.push_back({label.CStr(),module.CStr(),source.CStr(),creature.CStr()});
+            auto& entry=group->variants.back();
+            auto read=[&](const char* key,std::string& result){CExoString value;if(table.GetCExoStringEntry(row,CExoString(key),&value))result=value.CStr();};
+            read("faction",entry.faction);read("variant",entry.variantKey);read("indicator",entry.indicator);read("model",entry.model);read("look",entry.look);
+            table.GetINTEntry(row,CExoString("typeorder"),&entry.typeOrder);
+            table.GetINTEntry(row,CExoString("named"),&entry.named);
+            table.GetINTEntry(row,CExoString("nativedroid"),&entry.nativeDroid);
+        }
     }
     fprintf(stderr,"K1_SANDBOX_NATIVE_CATALOG groups=%zu\n",sandboxNativeGroups.size());
 }
@@ -554,7 +819,14 @@ struct MeleePoise {
     bool clashParry=false,clashSwing=false;
     long long clashGuardUntil=0;
     int percent=100,capacity=100;
+    long long damageFlashUntil=0;
     long long recoverAt=0,quietUntil=0,nextTick=0,parriedUntil=0;
+    long long followupUntil=0;
+    int followupSwing=-1;
+    void BeginSwing(int serial,long long now) {
+        followupSwing=followupUntil && now<followupUntil?serial:-1;
+        followupUntil=0;
+    }
     long long blockStarted=0;
     int blockReaction=-1;
     unsigned int blockSerial=0;
@@ -564,6 +836,7 @@ struct MeleePoise {
     bool parryRollSuccess=false;
     bool staffTiming=false,dualTiming=false;
     int singleTiming=0; // Yellow=0, Red=1, Blue=2, Purple=3.
+    int dexterityBonus=0;
 };
 struct BlockObservation {
     long long started=-1;
@@ -579,10 +852,53 @@ constexpr long long blockReactionUs=250000;
 bool StaffPoiseActor(CSWSCreature* actor);
 bool DualPoiseActor(CSWSCreature* actor);
 int SinglePoiseStance(CSWSCreature* actor);
+constexpr int CreaturePoiseTier(int maxHp) {
+    return maxHp<50?10:maxHp<75?15:20;
+}
+bool FastCreatureType(const std::string& label) {
+    static const std::set<std::string> excluded={
+        "Bantha","Dewback","Gizka","Iriaz","Ronto","Tach","Rancor","Wild Rancor"
+    };
+    return excluded.count(label)==0;
+}
+int CreaturePoiseDamage(const std::string& label,int maxHp) {
+    if(label=="Rancor") return 100;
+    if(label=="Ritual Beast" || label=="Terentatek" || label=="Wild Rancor") return 35;
+    return CreaturePoiseTier(maxHp);
+}
+bool StoryCreatureMelee(CSWSCreature* actor, const StoryCombatTemplate* row) {
+    return row && !actor->m_bInParty && !NpcRangedEquipped(actor) &&
+        (row->faction=="Creatures" ||
+         (row->faction=="Selkath" && !NativeNpcMeleeEquipped(actor)) ||
+         (row->faction=="Droids" && !row->nativeDroid));
+}
+bool StoryStationaryNpc(CSWSCreature* actor) {
+    if (!std::getenv("K1_ENGAGE_STORY") || sandboxActors.count(actor->m_objectId))
+        return false;
+    if (actor->m_pStats->m_fRunRate<=0.f) return true;
+    float run=0.f, walk=0.f;
+    auto* appearance=g_pRules->m_p2DArrays->m_pAppearance;
+    return appearance->GetFLOATEntry(actor->m_appearance.m_headId,CTwoDimArrays::COL2DA_APPEARANCETABLE_RUNDIST,&run) &&
+        appearance->GetFLOATEntry(actor->m_appearance.m_headId,CTwoDimArrays::COL2DA_APPEARANCETABLE_WALKDIST,&walk) &&
+        run<=0.f && walk<=0.f;
+}
+int StrengthPoiseBonus(CSWSCreature* actor) {
+    return actor?int(static_cast<signed char>(actor->m_pStats->m_nSTRMod)):0;
+}
 int GuardPoiseDamage(CSWSCreature* actor){
-    if(StaffPoiseActor(actor))return 11;
-    if(DualPoiseActor(actor))return 13;
-    const int points[]={20,35,15,25};return points[SinglePoiseStance(actor)];
+    if(actor) {
+        const auto* story=FindStoryCombatTemplate(actor);
+        if (StoryCreatureMelee(actor,story)) return CreaturePoiseDamage(story->label,actor->GetMaxHitPoints(0));
+        if (SandboxSelkath(actor) && K1EngageSandboxCreature(actor->m_objectId))
+            return CreaturePoiseTier(actor->GetMaxHitPoints(0));
+        const auto entry=sandboxActors.find(actor->m_objectId);
+        if(entry!=sandboxActors.end() && entry->second.creaturePoiseDamage && !SandboxSelkath(actor))
+            return entry->second.creaturePoiseDamage;
+    }
+    const int bonus=StrengthPoiseBonus(actor);
+    if(StaffPoiseActor(actor))return 11+bonus;
+    if(DualPoiseActor(actor))return 13+bonus;
+    const int points[]={20,35,15,25};return points[SinglePoiseStance(actor)]+bonus;
 }
 int ParriedPoiseLoss(CSWSCreature* actor){
     if(StaffPoiseActor(actor))return 35;
@@ -594,20 +910,35 @@ int ParryPoiseReward(CSWSCreature* actor){
     if(DualPoiseActor(actor))return 15;
     const int points[]={20,15,15,25};return points[SinglePoiseStance(actor)];
 }
-int ClashPoiseDamage(CSWSCreature*){return 10;}
+int ClashPoiseDamage(CSWSCreature* actor){return std::max(0,NamedTuning(actor).clash+StrengthPoiseBonus(actor));}
 long long PoiseQuietInterval(const MeleePoise& poise){return poise.dualTiming?3000000:(poise.staffTiming?2500000:(poise.singleTiming==2?1000000:poiseQuietUs));}
-long long PoiseTickInterval(const MeleePoise& poise){return (poise.staffTiming || poise.dualTiming)?500000:(poise.singleTiming==1?200000:poiseTickUs);}
-void SelectPoiseTiming(MeleePoise& poise,bool staff,long long now,bool dual=false,int single=0) {
-    if(poise.staffTiming==staff && poise.dualTiming==dual && poise.singleTiming==single) return;
+constexpr long long minimumPoiseTickUs=10000,minimumPoiseStunUs=100000;
+int DexterityModifier(CSWSCreature* actor) {
+    return actor?int(static_cast<signed char>(actor->m_pStats->GetDEXMod(0))):0;
+}
+int PlayerPoiseDexterity(CSWSCreature* actor) {
+    return actor==ServerActor()?DexterityModifier(actor):0;
+}
+long long PoiseTickInterval(const MeleePoise& poise) {
+    const long long base=(poise.staffTiming || poise.dualTiming)?500000:(poise.singleTiming==1?200000:poiseTickUs);
+    return std::max(minimumPoiseTickUs,base-poise.dexterityBonus*10000LL);
+}
+long long PoiseBreakDuration(int dexterityBonus) {
+    return std::max(minimumPoiseStunUs,poiseStunUs-dexterityBonus*100000LL);
+}
+void SelectPoiseTiming(MeleePoise& poise,bool staff,long long now,bool dual=false,int single=0,int dexterityBonus=0) {
+    if(poise.staffTiming==staff && poise.dualTiming==dual && poise.singleTiming==single &&
+       poise.dexterityBonus==dexterityBonus) return;
     const auto oldQuiet=PoiseQuietInterval(poise);poise.staffTiming=staff;poise.dualTiming=dual;poise.singleTiming=single;
+    poise.dexterityBonus=dexterityBonus;
     if(poise.quietUntil) poise.quietUntil=std::max(0LL,poise.quietUntil+PoiseQuietInterval(poise)-oldQuiet);
     poise.wasEligible=false;poise.nextTick=std::max(poise.quietUntil,now+PoiseTickInterval(poise));
 }
 void DelayPoiseRegeneration(MeleePoise& poise,long long now) {
     poise.quietUntil=now+PoiseQuietInterval(poise);poise.nextTick=poise.quietUntil;
 }
-void RecoverBrokenPoise(MeleePoise& poise,long long now) {
-    poise.percent=poiseRecoveryPercent;poise.recoverAt=0;poise.wasSwinging=false;
+void RecoverBrokenPoise(MeleePoise& poise,long long now,int recovery=poiseRecoveryPercent) {
+    poise.percent=std::min(poise.capacity,recovery);poise.recoverAt=0;poise.wasSwinging=false;
     // The breaking block has no recovery delay, but later hits during stun do.
     poise.quietUntil=std::max(now,poise.quietUntil);
     poise.nextTick=std::max(poise.quietUntil,now+PoiseTickInterval(poise));
@@ -689,8 +1020,10 @@ bool PoiseRegenerationClockProbe() {
 std::unordered_map<unsigned long long,MeleePoise> meleePoise;
 void ConfigureNpcPoise(CSWSCreature* actor) {
     if(!actor || actor==ServerActor())return;
-    auto& p=meleePoise[actor->m_objectId];
+    auto inserted=meleePoise.emplace(actor->m_objectId,MeleePoise{});
+    auto& p=inserted.first->second;
     const int cap=NpcCombatPolicy(actor).poise;
+    if(inserted.second)p.percent=cap;
     if(p.capacity!=cap){p.capacity=cap;p.percent=std::min(p.percent,cap);}
 }
 
@@ -787,6 +1120,7 @@ bool ParryAttackReady(unsigned long long actor,long long now) {
 }
 void PoiseRegenerationState(CSWSCreature* actor,long long now,bool& swinging,bool& eligible);
 bool HasMeleePoise(CSWSCreature* actor) {
+    if(actor && K1EngageSandboxCreature(actor->m_objectId)) return false;
     auto* client=actor?actor->GetClientCreature():nullptr;
     auto* animation=client?client->GetAnimationBase():nullptr;
     if(!animation || !actor->m_pInventory->GetItemInSlot(CSWInventory::SLOT_RIGHTWEAPON)) return false;
@@ -805,12 +1139,13 @@ void UpdateMeleePoise() {
     ValidateClashEpisodes(now);
     for(auto it=meleePoise.begin();it!=meleePoise.end();) {
         auto* actor=server->GetCreatureByGameObjectID(it->first);
-        if(!actor || actor->GetDead()) {it=meleePoise.erase(it);continue;}
+        if(!actor || CombatDown(actor)) {it=meleePoise.erase(it);continue;}
         ConfigureNpcPoise(actor);
         auto& poise=it->second;
-        SelectPoiseTiming(poise,StaffPoiseActor(actor),now,DualPoiseActor(actor),SinglePoiseStance(actor));
+        SelectPoiseTiming(poise,StaffPoiseActor(actor),now,DualPoiseActor(actor),SinglePoiseStance(actor),
+            PlayerPoiseDexterity(actor));
         if(poise.recoverAt && now>=poise.recoverAt && actor->m_nState==EFFECT_STATE_NONE) {
-            RecoverBrokenPoise(poise,now);
+            RecoverBrokenPoise(poise,now,NamedTuning(actor).recovery);
             fprintf(stderr,"K1_POISE_RECOVER actor=%llu percent=%d\n",it->first,poise.percent);
         }
         bool swinging=false,eligible=false;PoiseRegenerationState(actor,now,swinging,eligible);
@@ -826,23 +1161,171 @@ struct PreparedNavigation {
     float space=0,height=0;
     int uses=0;
     unsigned long long generation=0;
+    Vector center;
 };
 std::unordered_map<unsigned long long,PreparedNavigation> npcNavigators;
 unsigned long long navigationGeneration=0,navigationUnloads=0;
-struct NpcBolt {
+struct CombatBolt {
     unsigned long long owner=OBJECT_INVALID,weapon=OBJECT_INVALID,area=OBJECT_INVALID;
     Vector position,velocity;
     long long updated=0,expires=0;
+    int feat=0;
+    bool offhand=false;
+    unsigned long long redirectedBy=OBJECT_INVALID;
+    int reflectedDamage=0;
 };
-std::vector<NpcBolt> npcBolts;
+std::vector<CombatBolt> combatBolts;
+struct RangedMode {
+    int feat;
+    int improved,master;
+    long long interval;
+    float releaseFraction;
+};
+constexpr RangedMode rangedModes[]={
+    {0,0,0,460000,.22f},
+    {FEAT_RAPID_SHOT,FEAT_IMPROVED_RAPID_SHOT,FEAT_MULTI_SHOT,230000,.18f},
+    {FEAT_POWER_BLAST,FEAT_IMPROVED_POWER_BLAST,FEAT_MASTER_POWER_BLAST,0,.72f},
+    {FEAT_SNIPER_SHOT,FEAT_IMPROVED_SNIPER_SHOT,FEAT_MASTER_SNIPER_SHOT,1700000,.62f}
+};
+constexpr int rangedModeCount=sizeof(rangedModes)/sizeof(rangedModes[0]);
+constexpr int rangedCapacity=100;
+constexpr float rangedIdleSpread=.70f;
+constexpr float BackpedalSpeedScale(bool walking) { return walking ? .80f : .75f; }
+constexpr float rangedWalkSpread=2.2f;
+constexpr float rangedRunSpread=6.3f;
+int RangedAmmoCost(CSWSCreature* actor,const RangedMode& mode) {
+    if(mode.master && actor->m_pStats->HasFeat(mode.master)) return 2;
+    if(mode.improved && actor->m_pStats->HasFeat(mode.improved)) return 4;
+    return 5;
+}
+int KnownRangedFeat(CSWSCreature* actor,const RangedMode& mode) {
+    for(int feat:{mode.master,mode.improved,mode.feat})
+        if(feat && actor->m_pStats->HasFeat(feat)) return feat;
+    return 0;
+}
+int CompanionBlasterPreference(CSWSCreature* actor) {
+    const int mode=CompanionStancePreference(actor,companionBlasterStance);
+    return mode>=0 && mode<rangedModeCount &&
+        (mode==0 || KnownRangedFeat(actor,rangedModes[mode])) ? mode : -1;
+}
+float RangedSpread(bool moving,bool walking,int feat,int dexterity=0) {
+    constexpr float radians=.01745329252f;
+    const bool running=moving && !walking;
+    const float spread=running?rangedRunSpread:moving?rangedWalkSpread:rangedIdleSpread;
+    const float stanceScale=running?1.f:feat==FEAT_SNIPER_SHOT?.65f:feat==FEAT_RAPID_SHOT?1.25f:1.f;
+    const float dexterityScale=std::max(.05f,1.f-.05f*dexterity);
+    return std::atan(std::tan(spread*radians)*stanceScale*dexterityScale)/radians;
+}
+Vector RangedAim(Vector forward,Vector right,Vector up,float cone,float& deviation) {
+    constexpr float radians=.01745329252f;
+    static std::mt19937 random(std::getenv("K1_ENGAGE_RANGED_TEST")?1u:std::random_device{}());
+    const bool centered=std::generate_canonical<float,24>(random)<.05f;
+    const float roll=std::generate_canonical<float,24>(random);
+    const float angle=std::generate_canonical<float,24>(random)*6.283185307f;
+    const float spread=centered?0.f:std::tan(cone*radians)*std::sqrt(roll);
+    deviation=std::atan(spread)/radians;
+    return normalize(forward+(right*std::cos(angle)+up*std::sin(angle))*spread);
+}
+struct PlayerRangedState {
+    unsigned long long actor=OBJECT_INVALID,weapon=OBJECT_INVALID;
+    unsigned long long serverActor=OBJECT_INVALID;
+    int mode=0,shotMode=0,ammo=rangedCapacity;
+    int shotCost=5;
+    bool engaged=false,held=false,requested=false,pending=false,shoulderView=false,rightHeld=false;
+    bool charging=false,chargeReleased=false,secondBolt=false;
+    unsigned long long leftWeapon=OBJECT_INVALID;
+    long long started=0,releaseAt=0,animationEnds=0,nextShot=0,regenAt=0,pressedAt=0;
+    long long chargeDuration=0,secondDelay=0;
+    float clipStart=0.f,clipEnd=0.f,raisedTime=0.f,poseTime=0.f,raise=0.f;
+    float featBlend=1.f;
+    int visualFeat=0;
+    int savedLookAt=0;
+    int gait=-1;
+    float spread=rangedIdleSpread;
+    float gaitBlend=0.f;
+    std::vector<BodyPose> gaitPose,gaitFrom;
+    std::vector<BodyPose> upperPose,upperFrom;
+    Gob* gaitBody=nullptr;
+    std::string clip;
+    std::shared_ptr<CSWCAnimBase> sampler;
+    std::unique_ptr<CExoSoundSource> chargeSound;
+    Gob* sampledBody=nullptr;
+    std::string sampledClip;
+} playerRanged;
+struct PartyAmmoState {
+    int rounds;
+    long long regenAt;
+    long long nextShot;
+    bool recovering;
+};
+std::unordered_map<unsigned long long, PartyAmmoState> partyAmmo;
+
+void StoreNpcPartyAmmo(CSWSCreature* actor, const NpcPlayback& npc) {
+    if (npc.nativeGun && actor && PartyCombatProtected(actor))
+        partyAmmo.insert_or_assign(actor->m_objectId,
+            PartyAmmoState{npc.gunAmmo, npc.gunRegenAt, npc.nextAttack, npc.gunRecovering});
+}
+
+PartyAmmoState RestorePartyAmmo(CSWSCreature* actor, int capacity, long long now) {
+    const auto found = partyAmmo.find(actor->m_objectId);
+    if (found == partyAmmo.end()) return {capacity, 0, 0, false};
+    auto saved = found->second;
+    saved.rounds = std::min(saved.rounds, capacity);
+    if (saved.regenAt && now >= saved.regenAt) {
+        const int restored = static_cast<int>(std::min<long long>(capacity - saved.rounds,
+            1 + (now - saved.regenAt) / poiseTickUs));
+        saved.rounds += restored;
+        saved.regenAt = saved.rounds == capacity ? 0 : saved.regenAt + restored * poiseTickUs;
+    }
+    return saved;
+}
+SafePointer<CAurObject> rangedVisuals[2];
+void ClearRangedVisuals() {
+    if(playerRanged.chargeSound) {
+        playerRanged.chargeSound->Stop();
+        playerRanged.chargeSound.reset();
+    }
+    if(playerRanged.visualFeat && std::getenv("K1_ENGAGE_RANGED_TEST"))
+        fprintf(stderr,"K1_RANGED_VISUAL_CLEAR feat=%d time=%lld\n",playerRanged.visualFeat,
+                g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime());
+    for(auto& visual:rangedVisuals) {
+        if(visual.m_pObject) delete static_cast<Gob*>(visual.m_pObject);
+        visual=nullptr;
+    }
+    playerRanged.visualFeat=0;
+}
+void CancelRangedShot() {
+    ClearRangedVisuals();
+    playerRanged.held=playerRanged.requested=playerRanged.pending=false;
+    playerRanged.charging=playerRanged.chargeReleased=playerRanged.secondBolt=false;
+    playerRanged.animationEnds=0;
+    playerRanged.rightHeld=false;
+    playerRanged.raise=0.f;
+    playerRanged.gait=-1;
+    playerRanged.gaitBody=nullptr;
+    playerRanged.gaitPose.clear();
+    playerRanged.gaitFrom.clear();
+    playerRanged.upperPose.clear();
+    playerRanged.upperFrom.clear();
+    playerRanged.clip.clear();
+    playerRanged.sampler.reset();
+    playerRanged.sampledBody=nullptr;
+    playerRanged.sampledClip.clear();
+}
+void UpdatePlayerRanged(CSWCCreature* actor);
+void FirePlayerRanged(CAurScene* scene);
+bool EquipFixtureWeapon(CSWSCreature* owner,const char* resource,unsigned int equipSlot);
+CSWSCreature* SpawnArenaOpponent(CSWSCreature* actor,const Vector& spawn,bool gunner,bool rifle,bool attack,const char* fixture);
 void UpdateNpcPlayback();
+bool FireNpcGun(NpcPlayback& npc,CSWSCreature* target,bool offhand);
+void UpdateNpcGun(NpcPlayback& npc,CSWSCreature* enemy,CSWSCreature* target,bool canAttack,long long now);
 bool NativeStatusAnimation(CSWSCreature* actor);
 void ReleaseNpcPlayback();
 bool NpcOwnsBody(Gob* body);
 void StopNpcMove(NpcPlayback& npc,CSWSCreature* enemy);
 bool PoseNpcBody(Gob* body,float delta);
 void TraceNpcBlades(CAurScene* scene);
-void TraceNpcBolts(CAurScene* scene);
+void TraceCombatBolts(CAurScene* scene);
 void BindFrame(Part* part,Vector& position,Quaternion& orientation);
 GripPose &lastGrip=playerPlayback.lastGrip,&gripFrom=playerPlayback.gripFrom;
 GripPose &gripCorrection=playerPlayback.gripCorrection;
@@ -879,7 +1362,7 @@ void PoiseRegenerationState(CSWSCreature* actor,long long now,bool& swinging,boo
             animation==CSWCAnimBase::CLIENT_ANIMATION_RUN_DUAL_SABER || animation==CSWCAnimBase::CLIENT_ANIMATION_RUN_INJURED ||
             animation==CSWCAnimBase::CLIENT_ANIMATION_RUN_RIFLE || animation==CSWCAnimBase::CLIENT_ANIMATION_RUN_STUN_BATON ||
             animation==CSWCAnimBase::CLIENT_ANIMATION_RUN_SINGLE_SABER);
-        eligible=!nativeRun && (!moving || keyShift || state.ForceWalk());
+        eligible=!nativeRun && (!moving || EngageWalkRequested() || state.ForceWalk());
     } else {
         auto found=npcPlayback.find(actor->m_objectId);
         if(found==npcPlayback.end()) return; // no reliable gait while native effects own this NPC
@@ -899,19 +1382,24 @@ void NotePoiseActivity(CSWSCreature* actor,const char* reason) {
     if(!actor || state.mode==K1EngageState::Mode::Exploration || !HasMeleePoise(actor)) return;
     auto& poise=meleePoise[actor->m_objectId];
     const auto now=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime();
-    SelectPoiseTiming(poise,StaffPoiseActor(actor),now,DualPoiseActor(actor),SinglePoiseStance(actor));
+    SelectPoiseTiming(poise,StaffPoiseActor(actor),now,DualPoiseActor(actor),SinglePoiseStance(actor),
+            PlayerPoiseDexterity(actor));
     DelayPoiseRegeneration(poise,now);
     if(std::getenv("K1_ENGAGE_POISE_REGEN_TEST")) fprintf(stderr,"K1_POISE_ACTIVITY actor=%llu reason=%s now=%lld\n",actor->m_objectId,reason,now);
 }
 void SpendMeleePoise(CSWSCreature* actor,unsigned long long attackerId,int points,const char* reason) {
     NotePoiseActivity(actor,reason);
     auto& poise=meleePoise[actor->m_objectId];
+    if (points>0 && poise.percent>0)
+        poise.damageFlashUntil=std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count()+300000;
     poise.percent=std::max(0,poise.percent-points);
     fprintf(stderr,"K1_POISE_HIT actor=%llu percent=%d\n",actor->m_objectId,poise.percent);
     if(poise.percent || poise.recoverAt) return;
     ClearClashEpisode(actor->m_objectId);
-    constexpr float stunSeconds=float(poiseStunUs)/1000000.f;
-    poise.recoverAt=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime()+poiseStunUs;
+    const auto duration=PoiseBreakDuration(PlayerPoiseDexterity(actor));
+    const float stunSeconds=float(duration)/1000000.f;
+    poise.recoverAt=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime()+duration;
     poise.quietUntil=0;poise.wasSwinging=false;
     auto* effect=new CGameEffect(1);
     effect->m_subType=CSWSEffectListHandler::EFFECT_SETSTATE;
@@ -1141,7 +1629,7 @@ CSWCCreature* Actor() {
 CSWSCreature* ServerActor() { CSWCCreature* actor = Actor(); return actor ? actor->GetServerCreature() : nullptr; }
 bool DualMode() {
     auto* actor=ServerActor();
-    if(!actor || actor->GetDead() || !actor->m_pInventory ||
+    if(!actor || CombatDown(actor) || !actor->m_pInventory ||
        (!DualPrototype() && !std::getenv("K1_ENGAGE_SANDBOX") && !ActorSwordPair(actor))) return false;
     auto* right=actor->m_pInventory->GetItemInSlot(CSWInventory::SLOT_RIGHTWEAPON);
     auto* left=actor->m_pInventory->GetItemInSlot(CSWInventory::SLOT_LEFTWEAPON);
@@ -1151,17 +1639,73 @@ bool DualMode() {
 bool StaffMode() {
     auto* actor=ServerActor();
     auto* item=actor && actor->m_pInventory?actor->m_pInventory->GetItemInSlot(CSWInventory::SLOT_RIGHTWEAPON):nullptr;
-    return item && (((StaffPrototype() || K1EngageArenaLoadoutActive()) && item->m_baseItem==BASE_ITEM_DOUBLE_BLADED_LIGHTSABER) || DoubleSwordType(item->m_baseItem) || item->m_baseItem==BASE_ITEM_QUARTER_STAFF || item->m_baseItem==BASE_ITEM_GHAFFI_STICK);
+    return item && (item->m_baseItem==BASE_ITEM_DOUBLE_BLADED_LIGHTSABER || DoubleSwordType(item->m_baseItem) || item->m_baseItem==BASE_ITEM_QUARTER_STAFF || item->m_baseItem==BASE_ITEM_GHAFFI_STICK);
 }
 bool StaffPoiseActor(CSWSCreature* actor){return actor && ((actor==ServerActor() && StaffMode()) || StaffNpc(actor));}
 bool DualPoiseActor(CSWSCreature* actor){return actor && ((actor==ServerActor() && DualMode()) || DualNpc(actor));}
 int redSelection=-1;
+bool playerSelectedStance=false;
 int redChainFrom=-1;
 int blueChainFrom=-1;
-bool PurpleMode() {return !StaffMode() && !DualMode() && (redSelection>=0?redSelection==3:std::getenv("K1_ENGAGE_PURPLE")!=nullptr);}
-bool BlueMode() {return !StaffMode() && !DualMode() && (redSelection>=0?redSelection==2:!PurpleMode() && std::getenv("K1_ENGAGE_BLUE")!=nullptr);}
-bool RedMode() {return !StaffMode() && !DualMode() && (redSelection>=0?redSelection==1:!PurpleMode() && !BlueMode() && std::getenv("K1_ENGAGE_RED")!=nullptr);}
-float PlayerMeleeRate(){return StaffMode()?1.10f:DualMode()?.85f:PurpleMode()?1.30f:BlueMode()?1.15f:playerMeleeSwingRate;}
+struct MeleeStanceFeats {unsigned short base,improved,master;};
+constexpr MeleeStanceFeats meleeStanceFeats[]={
+    {FEAT_POWER_ATTACK,FEAT_IMPROVED_POWER_ATTACK,FEAT_MASTER_POWER_ATTACK},
+    {FEAT_CRITICAL_STRIKE,FEAT_IMPROVED_CRITICAL_STRIKE,FEAT_MASTER_CRITICAL_STRIKE},
+    {FEAT_FLURRY,FEAT_IMPROVED_FLURRY,FEAT_WHIRLWIND_ATTACK},
+    {0xffff,0xffff,0xffff}, // Purple is reserved until its gameplay is implemented.
+    {3,9,85} // Two-Weapon Fighting, Improved, Master in K1 feat.2da.
+};
+int MeleeStanceRank(CSWSCreature* actor,int stance) {
+    if(!actor || stance==3)return 0;
+    const auto& feats=meleeStanceFeats[stance];
+    if(actor->m_pStats->HasFeat(feats.master))return 3;
+    if(actor->m_pStats->HasFeat(feats.improved))return 2;
+    return actor->m_pStats->HasFeat(feats.base)?1:0;
+}
+int SelectedSingleStance() {
+    // Also reject old launch flags and direct fixture selections.
+    if(redSelection==3)redSelection=0;
+    auto* actor=ServerActor();
+    if (HasCompanionStancePreferences(actor)) return NpcSingleStance(actor);
+    // Isolated animation fixtures can also request a stance directly.
+    if(redSelection>=0)
+        return !playerSelectedStance || redSelection==0 || MeleeStanceRank(actor,redSelection)?redSelection:0;
+    if(std::getenv("K1_ENGAGE_BLUE") && MeleeStanceRank(actor,2))return 2;
+    if(std::getenv("K1_ENGAGE_RED") && MeleeStanceRank(actor,1))return 1;
+    return 0;
+}
+bool PurpleMode() {return !StaffMode() && !DualMode() && SelectedSingleStance()==3;}
+bool BlueMode() {return !StaffMode() && !DualMode() && SelectedSingleStance()==2;}
+bool RedMode() {return !StaffMode() && !DualMode() && SelectedSingleStance()==1;}
+int ActiveForceSpeedRank(CSWSCreature* actor) {
+    int rank=0;
+    for(int i=0;actor && i<actor->m_effects.m_count;++i) {
+        const auto* effect=actor->m_effects.m_pArray[i];
+        if(effect->m_subType!=CSWSEffectListHandler::EFFECT_HASTE &&
+           effect->m_subType!=CSWSEffectListHandler::EFFECT_MOVEMENT_SPEED_INCREASE)continue;
+        switch(effect->m_spellId) {
+            case FORCE_POWER_SPEED_BURST:rank=std::max(rank,1);break;
+            case FORCE_POWER_KNIGHT_SPEED:rank=std::max(rank,2);break;
+            case FORCE_POWER_SPEED_MASTERY:return 3;
+        }
+    }
+    return rank;
+}
+int PlayerMeleeStance() {return StaffMode() || DualMode()?4:SelectedSingleStance();}
+float MeleeFeatRate(float base,bool twoWeaponPenalty,int rank) {
+    return twoWeaponPenalty && !rank?.40f:base*(1.f+.075f*std::max(0,rank-1));
+}
+float PlayerMeleeRate() {
+    const float base=StaffMode()?1.10f:DualMode()?.85f:PurpleMode()?1.30f:BlueMode()?1.15f:playerMeleeSwingRate;
+    auto* actor=ServerActor();
+    const auto poise=actor?meleePoise.find(actor->m_objectId):meleePoise.end();
+    const bool followup=state.attacking && poise!=meleePoise.end() && poise->second.followupSwing==attackSerial;
+    const auto* weapon=NativeNpcRightItem(actor);
+    const bool doubleBladed=StaffMode() && weapon &&
+        (weapon->m_baseItem==BASE_ITEM_DOUBLE_BLADED_LIGHTSABER || DoubleSwordType(weapon->m_baseItem));
+    const float swing=MeleeFeatRate(base,DualMode() || doubleBladed,MeleeStanceRank(actor,PlayerMeleeStance()));
+    return swing*(1.f+.05f*ActiveForceSpeedRank(actor))*(followup?1.10f:1.f);
+}
 int PlayerChainLimit(){return StaffMode() || BlueMode() || PurpleMode()?4:maxChainSwings;}
 Vector PoiseNumberColor(const Vector& defaultColor) {
     if(StaffMode() || DualMode())return defaultColor;
@@ -1171,7 +1715,7 @@ Vector PoiseNumberColor(const Vector& defaultColor) {
 int SinglePoiseStance(CSWSCreature* actor) {
     if(!actor)return 0;
     if(actor==ServerActor())return PurpleMode()?3:BlueMode()?2:RedMode()?1:0;
-    return BlueNpc(actor)?2:RedNpc(actor)?1:0;
+    return NpcSingleStance(actor);
 }
 bool UsesRedAttacks() {return RedMode() || PurpleMode();}
 const char* SingleStanceResource(int selection) {
@@ -1179,7 +1723,12 @@ const char* SingleStanceResource(int selection) {
     return selection>=0 && selection<4?resources[selection]:nullptr;
 }
 int NextSingleStance(bool hasBlue,bool hasPurple) {
-    return PurpleMode()?0:BlueMode()?(hasPurple?3:0):RedMode()?(hasBlue?2:hasPurple?3:0):1;
+    auto* actor=ServerActor();
+    const bool available[]={true,MeleeStanceRank(actor,1)>0,
+        hasBlue && MeleeStanceRank(actor,2)>0,hasPurple && MeleeStanceRank(actor,3)>0};
+    int stance=SelectedSingleStance();
+    do {stance=(stance+1)%4;} while(!available[stance]);
+    return stance;
 }
 bool PurpleAuthoredGuard(bool guarding,bool attacking,bool blocked) {
     return PurpleMode() && guarding && !attacking && !blocked;
@@ -1279,10 +1828,22 @@ constexpr float staffHitWindows[7][2]={{.4f,.7f},{.25f,.55f},{.25f,.55f},{.25f,.
     {.25f,.55f},{.25f,.55f},{.25f,.55f}};
 float NpcHitStart(const NpcPlayback& npc) {if(npc.blue)return npc.blueFrom>=0?blueChains[npc.blueFrom][npc.direction].start:blueHitWindows[npc.direction][0]; return npc.red?(npc.redFrom>=0?redChains[npc.redFrom][npc.direction].start:redHitWindows[npc.direction][0]):(npc.dual?dualHitWindows[npc.direction][0]:(npc.staff?staffHitWindows[npc.direction][0]:hitWindows[npc.direction][0]));}
 float NpcHitEnd(const NpcPlayback& npc) {if(npc.blue)return npc.blueFrom>=0?blueChains[npc.blueFrom][npc.direction].end:blueHitWindows[npc.direction][1]; return npc.red?(npc.redFrom>=0?redChains[npc.redFrom][npc.direction].end:redHitWindows[npc.direction][1]):(npc.dual?dualHitWindows[npc.direction][1]:(npc.staff?staffHitWindows[npc.direction][1]:hitWindows[npc.direction][1]));}
-int NpcChainLimit(const NpcPlayback& npc) {return npc.staff?k1DarkJediTypes[1].chainLimit:(npc.blue?4:maxChainSwings);}
+int NpcChainLimit(const NpcPlayback& npc) {
+    if (npc.staff) return k1DarkJediTypes[1].chainLimit;
+    return npc.blue || (npc.owner && NpcSingleStance(npc.owner->GetServerCreature())==3) ? 4 : maxChainSwings;
+}
 float NpcSwingRate(const NpcPlayback& npc) {
-    return npc.dual?k1DarkJediTypes[2].swingRate:npc.staff?k1DarkJediTypes[1].swingRate:
-        npc.red?k1DarkJediTypes[3].swingRate:npc.blue?k1DarkJediTypes[4].swingRate:npcMeleeSwingRate;
+    auto* actor=npc.owner?npc.owner->GetServerCreature():nullptr;
+    const int speed=NamedTuning(actor).speed;
+    const int stance=NpcSingleStance(actor);
+    const float base=speed?speed*.01f:
+        npc.dual?k1DarkJediTypes[2].swingRate:npc.staff?k1DarkJediTypes[1].swingRate:
+        stance==3?1.30f:npc.red?k1DarkJediTypes[3].swingRate:npc.blue?k1DarkJediTypes[4].swingRate:npcMeleeSwingRate;
+    const auto* weapon=NativeNpcRightItem(actor);
+    const bool doubleBladed=npc.staff && weapon &&
+        (weapon->m_baseItem==BASE_ITEM_DOUBLE_BLADED_LIGHTSABER || DoubleSwordType(weapon->m_baseItem));
+    return MeleeFeatRate(base,npc.dual || doubleBladed,MeleeStanceRank(actor,npc.dual || npc.staff?4:stance)) *
+        (1.f+.05f*ActiveForceSpeedRank(actor));
 }
 const K1NpcType* RegisteredNpcType(const NpcPlayback& npc) {
     auto* actor=npc.owner?npc.owner->GetServerCreature():nullptr;
@@ -1335,7 +1896,21 @@ bool ContactTimingProbe() {
     fprintf(stderr,"K1_MELEE_CONTACT_TIMING_%s windows=14 boundary_cases=%d follow_through=%g staff_extended_tail=.12 chain_guard_unchanged=1\n",ok?"PASS":"FAIL",cases,chainFollowThrough);
     return ok;
 }
+CSWSItem* RangedWeapon(CSWCCreature* actor,bool offhand=false) {
+    auto* server=actor?actor->GetServerCreature():nullptr;
+    auto* animation=actor?actor->GetAnimationBase():nullptr;
+    if(!server || !animation || CombatDown(server)) return nullptr;
+    const int family=animation->m_nWeaponClass;
+    if(family!=CSWCAnimBase::WEAPON_CLASS_SINGLE_BLASTER &&
+       family!=CSWCAnimBase::WEAPON_CLASS_DUAL_BLASTER &&
+       family!=CSWCAnimBase::WEAPON_CLASS_RIFLE &&
+       family!=CSWCAnimBase::WEAPON_CLASS_HEAVY_CARBINE) return nullptr;
+    auto* item=static_cast<CSWSItem*>(server->m_pInventory->GetItemInSlot(
+        offhand?CSWInventory::SLOT_LEFTWEAPON:CSWInventory::SLOT_RIGHTWEAPON));
+    return item && item->GetBaseItem() && item->GetBaseItem()->m_bRangedWeapon?item:nullptr;
+}
 bool Supported(CSWCCreature* actor) {
+    if(RangedWeapon(actor)) return true;
     if(DualMode() && actor==Actor() && actor && actor->GetAnimationBase())
         return actor->GetAnimationBase()->m_nWeaponClass==CSWCAnimBase::WEAPON_CLASS_DUAL_SABER;
     if(StaffMode() && actor==Actor() && actor && actor->GetAnimationBase())
@@ -1363,9 +1938,9 @@ bool Spotted(bool trace=false) {
     CSWSArea* area = static_cast<CSWSArea*>(actor->GetArea());
     for (int i = 0; i < area->m_aObjectsByX.m_count; ++i) {
         CSWSCreature* npc = g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(area->m_aObjectsByX.m_pArray[i]);
-        if(trace && npc && npc!=actor && !npc->GetDead()) fprintf(stderr,"K1_ENGAGE_THREAT_SCAN npc=%llu reputation=%d native_combat=%d target=%llu attempted=%llu objects=%d\n",
+        if(trace && npc && npc!=actor && !CombatDown(npc)) fprintf(stderr,"K1_ENGAGE_THREAT_SCAN npc=%llu reputation=%d native_combat=%d target=%llu attempted=%llu objects=%d\n",
             npc->m_objectId,npc->GetReputation(actor->m_objectId,0),npc->m_bCombatState,npc->m_attackTargetId,npc->m_attemptedAttackTargetId,npc->m_actionList.m_pInternal->m_nCount);
-        if (!npc || npc == actor || npc->GetDead() || SandboxIdle(npc)) continue;
+        if (!npc || npc == actor || CombatDown(npc) || SandboxIdle(npc)) continue;
         // A sandbox fight still needs the existing combat activation path when
         // the player is excluded. Detect the actual opposing NPC, not a threat
         // to the player, and keep native alignment/target policy independent.
@@ -1536,6 +2111,16 @@ void Plan(bool retainPose = false) {
     for(auto& entry:meleePoise)ClearClashEpisode(entry.first);
     dualGuardAfterNative=false;
     if (state.mode == K1EngageState::Mode::Exploration) return;
+    if(playerRanged.engaged) {
+        auto* rangedActor=g_pAppManager->m_pClientExoApp->GetCreatureByGameObjectID(playerRanged.actor);
+        if(rangedActor) rangedActor->SetDisableLookAt(playerRanged.savedLookAt);
+        if (playerRanged.serverActor != OBJECT_INVALID)
+            partyAmmo.insert_or_assign(playerRanged.serverActor,
+                PartyAmmoState{playerRanged.ammo, playerRanged.regenAt, playerRanged.nextShot, false});
+    }
+    CancelRangedShot();
+    playerRanged.engaged=false;
+    playerRanged.shoulderView=false;
     if(K1EngageEngaged()) nativeEdgeAwaitInterior=true;
     unsigned long long previous=rigBodyRequested?rigBodyActor:actorId;
     CGameObject* old = previous != OBJECT_INVALID ? g_pAppManager->m_pClientExoApp->GetGameObject(previous) : nullptr;
@@ -1547,6 +2132,8 @@ void Plan(bool retainPose = false) {
     if (!retainedPlanningPose) {
         if(rigBodyRequested && rigBodyOwner==actor) RebuildOwnedRig(actor,false);
         else if (body && body == loadedBody) ReleaseAnimations(body);
+        if (actor && CombatDown(actor->GetServerCreature()))
+            actor->GetServerCreature()->SetAnimation(SERVER_ANIMATION_DEAD_2);
         rigBodyRequested=false;rigBodyOwner=nullptr;rigBodyActor=OBJECT_INVALID;
         loadedBody = nullptr;
         nativeIdlePose.clear();nativeStaffGuardPose.clear();nativeDualGuardPose.clear();
@@ -1740,6 +2327,13 @@ bool ContactDamage(CSWSCreature* actor, CSWSCreature* target,bool checkGuard=tru
     attack->ClearAttackData(); attack->m_targetObjectId = target->m_objectId;
     attack->m_nAttackResult = 1; attack->m_attack.m_bAutomaticHit = 1;
     attack->m_nWeaponAttackType = static_cast<unsigned char>(round->GetWeaponAttackType());
+    if (actor != ServerActor() && !DualNpc(actor) && !StaffNpc(actor)) {
+        const int stance=NpcSingleStance(actor);
+        const auto& feats=meleeStanceFeats[stance];
+        const int rank=MeleeStanceRank(actor,stance);
+        if (rank)
+            attack->m_nFeatId=rank==3?feats.master:rank==2?feats.improved:feats.base;
+    }
     actor->ResolveDamage(target, 0, 0);
     actor->ResolvePostMeleeDamage(target);
     int damage = attack->GetBaseDamage();
@@ -1806,7 +2400,7 @@ void TraceStaffBlades(CSWCCreature* actor,float time) {
         auto begin=K1SaberContact::Between(previous[blade],current[blade],lo),finish=K1SaberContact::Between(previous[blade],current[blade],hi);
     if (active && lo<=hi && area) for (int i = 0; i < area->m_aObjectsByX.m_count; ++i) {
         CSWSCreature* target = g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(area->m_aObjectsByX.m_pArray[i]);
-        if (!target || target == server || target->GetDead() || target->GetReputation(server->m_objectId, 0) > 10) continue;
+        if (!target || target == server || CombatDown(target) || target->GetReputation(server->m_objectId, 0) > 10) continue;
         unsigned long long clientId = g_pAppManager->m_pClientExoApp->ServerToClientObjectId(target->m_objectId);
         CGameObject* object = g_pAppManager->m_pClientExoApp->GetGameObject(clientId);
         CSWCCreature* client = object ? object->AsSWCCreature() : nullptr;
@@ -1936,7 +2530,7 @@ void TraceBlade(CSWCCreature* actor,float time) {
     const bool audit=std::getenv("K1_ENGAGE_MELEE_HIT_TEST")!=nullptr;
     if (area && ((active && lo<=hi && !hitConsumed) || audit)) for (int i = 0; i < area->m_aObjectsByX.m_count; ++i) {
         CSWSCreature* target = g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(area->m_aObjectsByX.m_pArray[i]);
-        if (!target || target == server || target->GetDead() || target->GetReputation(server->m_objectId, 0) > 10) continue;
+        if (!target || target == server || CombatDown(target) || target->GetReputation(server->m_objectId, 0) > 10) continue;
         unsigned long long clientId = g_pAppManager->m_pClientExoApp->ServerToClientObjectId(target->m_objectId);
         CGameObject* object = g_pAppManager->m_pClientExoApp->GetGameObject(clientId);
         CSWCCreature* client = object ? object->AsSWCCreature() : nullptr;
@@ -2014,6 +2608,7 @@ const char* K1EngageBodyRigResource(CSWCCreature* actor,const CResRef& original)
     for(auto& entry:npcPlayback) {
         auto& npc=entry.second;
         if(npc.requested && npc.owner==actor) {
+            if (npc.nativeGun || npc.nativeMelee) return nullptr;
             const char* resource=NpcRigResource(original.GetResRefStr(),actor->GetServerCreature());
             if(resource)npc.nativeResource=original.GetResRefStr();
             return resource;
@@ -2040,19 +2635,44 @@ void K1EngageBeforeBodyUnload(CSWCCreature* actor) {
 }
 bool K1EngageOwnsEnemy(unsigned long long id) {
     const auto found=npcPlayback.find(id);
-    return found!=npcPlayback.end() && found->second.body && found->second.requested;
+    return found!=npcPlayback.end() && found->second.body && found->second.requested && !found->second.nativeMelee;
 }
 bool K1EngageEnemyForceWalk(unsigned long long id) {
     const auto found=npcPlayback.find(id);
     return found!=npcPlayback.end() && NpcWalking(found->second);
 }
+bool K1EngageIsAjuntaPall(CSWSCreature* actor) {
+    if (!actor || actor->m_appearance.m_headId!=370) return false;
+    const auto source=actor->m_scriptVars.GetString(CExoString("K1_ENGAGE_SOURCE"));
+    return source=="k1n7ce61459aff5" ||
+        (std::getenv("K1_ENGAGE_STORY") && !_stricmp(actor->m_sTag.CStr(),"kor37_freedon") &&
+         g_pAppManager->m_pServerExoApp->GetModuleName().CompareNoCase("korr_m37aa"));
+}
+
 bool K1EngageEnemyAttack(CSWSCreature* enemy,unsigned long long target) {
-    if(!enemy || !K1EngageEnemyAIActive(ServerActor()?ServerActor()->m_objectId:OBJECT_INVALID) || SandboxIdle(enemy) || enemy->GetDead() || enemy->m_bInParty ||
-       enemy->m_bPlayerCharacter || enemy->m_bPassiveAttackBehaviour) return false;
     auto* victim=g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(target);
-    if(!victim || enemy->GetArea()!=victim->GetArea() || enemy->GetReputation(target,0)>10) return false;
-    if(!K1EngageOwnsPlayer(target) && !sandboxActors.count(enemy->m_objectId)) return false;
+    if (!victim) return false;
+    if(K1EngageIsAjuntaPall(enemy))return true;
+    if(enemy && K1EngageSandboxMelee(enemy)) {
+        if (!sandboxActors.count(enemy->m_objectId) && !npcPlayback.count(enemy->m_objectId))
+            return false;
+        return K1EngageEnemyAIActive(ServerActor()?ServerActor()->m_objectId:OBJECT_INVALID);
+    }
+    if(!enemy || enemy == ServerActor() ||
+       (!CompanionCombatActive(enemy) && !K1EngageEnemyAIActive(ServerActor()?ServerActor()->m_objectId:OBJECT_INVALID)) ||
+       SandboxIdle(enemy) || CombatDown(enemy) || enemy->m_bPassiveAttackBehaviour ||
+       ((enemy->m_bInParty || enemy->m_bPlayerCharacter) && !EngagePartyMember(enemy))) return false;
+    if ((EngagePartyMember(enemy) && !CompanionCombatActive(enemy)) ||
+        CombatDown(victim) || enemy->GetArea()!=victim->GetArea() ||
+        enemy->GetReputation(target,0)>10) return false;
+    if(!K1EngageOwnsPlayer(target) && !sandboxActors.count(enemy->m_objectId) &&
+       !EngagePartyMember(enemy)) return false;
     if(K1EngageOwnsEnemy(enemy->m_objectId)) return true;
+    const auto playback=npcPlayback.find(enemy->m_objectId);
+    if ((SandboxSelkath(enemy) || EngagePartyMember(enemy)) &&
+        playback!=npcPlayback.end() && playback->second.requested &&
+        playback->second.nativeMelee) return true;
+    if(NpcRangedEquipped(enemy)) return true;
     // Hold native physical markers during the initial client/model handoff too.
     // The direct port is currently bound to this explicitly supported body.
     CExoString resource;
@@ -2068,13 +2688,27 @@ bool K1EngageEnemyAttack(CSWSCreature* enemy,unsigned long long target) {
 }
 bool K1EngageEnemyMovementOwned(unsigned long long id) {
     if(K1EngageOwnsEnemy(id)) return true;
+    const auto owned=npcPlayback.find(id);
+    if (owned!=npcPlayback.end() && owned->second.requested &&
+        CompanionCombatActive(g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(id)))
+        return true;
     auto* player=ServerActor();
+    if(player && K1EngageIsAjuntaPall(g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(id)))return true;
     return player && K1EngageEnemyAttack(g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(id),player->m_objectId);
+}
+static bool NativeUtilityQueued(CSWSCreature* actor);
+bool K1EngageOwnsNpcGait(CSWCCreature* owner) {
+    if(!owner || !K1EngageEnabled() || npcPlayback.empty()) return false;
+    auto* enemy=owner->GetServerCreature();
+    const auto found=enemy?npcPlayback.find(enemy->m_objectId):npcPlayback.end();
+    return found!=npcPlayback.end() && found->second.requested &&
+        (found->second.nativeGun || (found->second.nativeMelee && !found->second.gunGaitClip.empty())) &&
+        !IsGamePaused() && !NativeStatusAnimation(enemy) && !NativeUtilityQueued(enemy);
 }
 bool K1EngageEnemyNativeControl(CSWSCreature* enemy) {
     if(!NativeConfiguredNpc(enemy))return false;
-    if(!NativeNpcMeleeEquipped(enemy))return true;
     if(K1EngageOwnsEnemy(enemy->m_objectId))return false;
+    if(!NativeNpcMeleeEquipped(enemy))return true;
     auto* client=enemy->GetClientCreature();
     auto* body=client?client->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1):nullptr;
     return !body || !body->m_pModel || body->m_pAddInModel || !NpcRigResource(body->m_pModel->m_szName,enemy);
@@ -2100,9 +2734,10 @@ bool K1EngageArenaLoadoutActive() {
         const char* value = std::getenv("K1_ENGAGE_ARENA");
         return value && !strcmp(value, "1");
     }();
-    if (!arena || !K1EngageEnabled()) return false;
+    if (!K1EngageEnabled()) return false;
     auto* module = g_pAppManager->m_pClientExoApp->GetModule();
-    return module && !strcmp(module->m_sModuleName.CStr(), "k1arena");
+    return module && ((arena && !strcmp(module->m_sModuleName.CStr(), "k1arena")) ||
+        (std::getenv("K1_ENGAGE_SANDBOX") && K1IsSandboxModule(module->m_sModuleName)));
 }
 bool NpcCombatAreaActive() {
     auto* module=g_pAppManager->m_pClientExoApp->GetModule();
@@ -2138,6 +2773,24 @@ bool K1EngageForceWalk() { return K1EngageActive() && state.ForceWalk(); }
 bool K1EngageMouse(bool left, bool down) {
     if(std::getenv("K1_ENGAGE_CONTROL_TEST")) fprintf(stderr,"K1_ENGAGE_RAW_MOUSE left=%d down=%d active=%d\n",left,down,K1EngageActive());
     if(!K1EngageActive()) return false;
+    if(playerRanged.engaged) {
+        if(left) {
+            auto& shot=playerRanged;
+            const auto now=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime();
+            if(down && !shot.held && !nativeActionBody) {
+                shot.pressedAt=now;
+                const bool followPower=rangedModes[shot.mode].feat==FEAT_POWER_BLAST && shot.secondBolt && !shot.charging;
+                if((!shot.pending || followPower) && now>=shot.nextShot) shot.requested=true;
+            }
+            if(!down && shot.held && (shot.charging ||
+               (shot.requested && rangedModes[shot.mode].feat==FEAT_POWER_BLAST))) shot.chargeReleased=true;
+            shot.held=down && !nativeActionBody;
+        } else {
+            if(down && !playerRanged.rightHeld) playerRanged.shoulderView=!playerRanged.shoulderView;
+            playerRanged.rightHeld=down;
+        }
+        return true;
+    }
     if(ContactTimingEnabled() && !left) {
         if(down){contactGuardClock={ContactWallUs(),g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime(),0,state.attacking,nativeActionBody};
             fprintf(stderr,"K1_CONTACT_GUARD_INPUT attacking=%d native=%d mode=%d\n",state.attacking,nativeActionBody,int(state.mode));}
@@ -2171,10 +2824,19 @@ bool K1EngageMouse(bool left, bool down) {
     return state.Mouse(left,down);
 }
 bool K1EngageOwnsPlayer(unsigned long long id) { CSWSCreature* actor = K1EngageEnabled() ? ServerActor() : nullptr; return actor && actor->m_objectId == id; }
+bool K1EngageBlocksNativePlayerAttack(unsigned long long id) {
+    if ((!K1EngageEngaged() && !K1EngagePlanning()) || !K1EngageOwnsPlayer(id))
+        return false;
+    auto* app=g_pAppManager->m_pClientExoApp;
+    const auto* gui=app->GetInGameGui();
+    return gui && !gui->m_nGlobalDialogState && !gui->m_dialogInputActive &&
+        app->GetInputClass()==INPUTCLASS_GAME && Supported(Actor());
+}
 std::unordered_map<unsigned long long,long long> utilityReleaseAt;
 bool K1EngageFastUtility(CSWSCreature* actor) {
-    return K1EngageEnabled() && actor && (K1EngagePlanning() || K1EngageEngaged()) &&
-        (actor==ServerActor() || npcPlayback.count(actor->m_objectId));
+    return K1EngageEnabled() && actor &&
+        (K1EngageIsAjuntaPall(actor) || ((K1EngagePlanning() || K1EngageEngaged()) &&
+         (actor==ServerActor() || npcPlayback.count(actor->m_objectId))));
 }
 bool K1EngageProtectForceCast(CSWSCreature* actor) {
     if(!K1EngageFastUtility(actor))return false;
@@ -2189,7 +2851,13 @@ void K1EngageUtilityCompleted(CSWSCreature* actor) {
         // The native executor has released its current spell/item action.
         // End its spent round, preserving the pending round-action list.
         round->EndCombatRound(0);
-        utilityReleaseAt[actor->m_objectId]=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime();
+        const auto now=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime();
+        utilityReleaseAt[actor->m_objectId]=now;
+        if (K1EngageIsAjuntaPall(actor)) {
+            const auto spirit=sandboxActors.find(actor->m_objectId);
+            if (spirit!=sandboxActors.end()) spirit->second.nextForceCast=now+350000;
+            else if (storySpiritId==actor->m_objectId) storySpiritCast.nextForceCast=now+350000;
+        }
         fprintf(stderr,"K1_UTILITY_FAST_RELEASE actor=%llu\n",actor->m_objectId);
     }
 }
@@ -2215,7 +2883,13 @@ static bool NativeUtilityQueued(CSWSCreature* actor) {
     // and SetPrecalculatedPosition keeps rejecting movement after the last kit.
     auto* client=actor->GetClientCreature();
     auto* body=client?client->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1):nullptr;
-    if(client && body && !K1EngageOwnsAnimation(body) &&
+    const auto playback=npcPlayback.find(actor->m_objectId);
+    // Native melee fallback plays its own locomotion and attacks on the
+    // native model. Its one-shot animations are not utility actions.
+    const bool ownedNativeMelee=playback!=npcPlayback.end() &&
+        playback->second.requested && playback->second.nativeMelee &&
+        (EngagePartyMember(actor) || SandboxSelkath(actor));
+    if(client && body && !ownedNativeMelee && !K1EngageOwnsAnimation(body) &&
        (client->m_nFireForgetCount>0 || client->AnimationFireAndForget(client->m_currentAnimation))) return true;
     if (auto* round = actor->m_pCombatRound) {
         // The round's spell flag can outlive the cast action and its animation.
@@ -2223,9 +2897,14 @@ static bool NativeUtilityQueued(CSWSCreature* actor) {
         if (round->m_pRoundActionList && actor->GetNodeById(AIACTION_COMBAT)) {
             auto* head = round->m_pRoundActionList->m_pInternal->m_pHead;
             if (head) {
-                const auto type = static_cast<CSWSCombatRoundAction*>(head->m_pData)->m_nActionType;
+                const auto* action=static_cast<CSWSCombatRoundAction*>(head->m_pData);
+                const auto type=action->m_nActionType;
                 if (type == CSWSCombatRoundAction::TYPE_CAST_SPELL ||
                     type == CSWSCombatRoundAction::TYPE_ITEM_SPELL) return true;
+                if (type == CSWSCombatRoundAction::TYPE_ATTACK) {
+                    auto* target=g_pAppManager->m_pServerExoApp->GetGameObject(action->m_oidTarget);
+                    if (target && (target->AsSWSDoor() || target->AsSWSPlaceable())) return true;
+                }
             }
         }
     }
@@ -2268,6 +2947,9 @@ bool K1EngageCanMovePastCombatMarker(CSWSCreature* actor) {
                      !round->m_pRoundActionList->m_pInternal->m_pHead);
 }
 void K1EngageDetected(bool automatic) {
+    auto* gui=g_pAppManager->m_pClientExoApp->GetInGameGui();
+    if (gui && (gui->m_nGlobalDialogState || gui->m_dialogInputActive ||
+                gui->m_bHoldFadeInForDialog || gui->IsGlobalFadeObscuring())) return;
     if(automatic && sandboxSession && !sandboxAi)return;
     if (K1EngageEnabled() && state.DetectCombat()) {encounter.clear();fprintf(stderr,"K1_ENGAGE mode=planning reason=enemy\n");}
 }
@@ -2301,13 +2983,21 @@ bool K1EngageEnter() {
     if (K1EngageEngaged()) return true;
     CSWCCreature* actor = Actor();
     if (!Supported(actor)) return false;
+    auto* ranged=RangedWeapon(actor);
+    if (!ranged && RigModeEnabled() && EngagePartyMember(actor->GetServerCreature())) {
+        auto appearance = LiveAppearance(actor);
+        CResRef native;
+        NativePlayerModel(actor, appearance, native);
+        if (!WearableRig(native.GetResRefStr()))
+            return false;
+    }
     if(NativeStatusAnimation(actor->GetServerCreature()) && !YieldPlayerNative(actor)) return false;
     // Capture the normal appearance before the Engage-only rig changes its pose.
     nativeCameraHeadHeight=actor->GetHeadHeightOffset();
     nativeCameraFollowHeight=nativeCameraHeadHeight+actor->GetCameraOffset();
-    if(!nativeActionBody && RigModeEnabled() && !RebuildOwnedRig(actor,true)) return false;
+    if(!ranged && !nativeActionBody && RigModeEnabled() && !RebuildOwnedRig(actor,true)) return false;
     Gob* body = actor->GetModel(CSWCAnimBase::ANIM_MODEL_BODY, 1);
-    if (!body || (!nativeActionBody && !LoadAnimations(body))) {
+    if (!body || (!ranged && !nativeActionBody && !LoadAnimations(body))) {
         if(rigBodyRequested) RebuildOwnedRig(actor,false);
         fprintf(stderr,"K1_ENGAGE missing animation model\n");return false;
     }
@@ -2317,6 +3007,25 @@ bool K1EngageEnter() {
     retainedPlanningPose = false;
     state.attacking = finishingSwing;
     actorId = actor->m_objectId; actor->SetCombatMode(1);
+    if(ranged) {
+        if(playerRanged.actor!=actorId) playerRanged={};
+        playerRanged.actor=actorId;
+        auto* companion=actor->GetServerCreature();
+        playerRanged.serverActor=companion->m_objectId;
+        const auto ammo=RestorePartyAmmo(companion,rangedCapacity,
+            g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime());
+        playerRanged.ammo=ammo.rounds;
+        playerRanged.regenAt=ammo.regenAt;
+        playerRanged.nextShot=ammo.nextShot;
+        if (HasCompanionStancePreferences(companion)) {
+            playerRanged.mode=std::max(0,CompanionBlasterPreference(companion));
+        }
+        playerRanged.weapon=ranged->m_objectId;
+        playerRanged.engaged=true;
+        playerRanged.savedLookAt=actor->m_bDisableLookAt;
+        actor->SetDisableLookAt(1);
+        actor->SetEngagedState(0);
+    }
     MaintainSaberCombat(actor);
     aimYaw=std::atan2(actor->m_orientation.y,actor->m_orientation.x);aimPitch=0;movement.Clear();
     g_pAppManager->m_pClientExoApp->SetCombatMode(1);
@@ -2331,9 +3040,7 @@ bool K1EngageEnter() {
     resumeFrames=3; // SetPausedByCombat applies the request at end of frame.
     fprintf(stderr,"K1_ENGAGE mode=active actor=%llu\n",actorId);return true;
 }
-bool K1EngageTryDisengage() {
-    if (!K1EngageEnabled()) return true;
-    if (Spotted(true)) { fprintf(stderr,"K1_ENGAGE disengage=denied reason=sight_or_pursuit\n"); return false; }
+static void EndEngagement(bool nativeScene) {
     auto* module=g_pAppManager->m_pClientExoApp->GetModule();
     const Vector exitEye=module&&module->m_pCamera?module->m_pCamera->GetPosition():Vector();
     ReleaseNpcPlayback();
@@ -2342,21 +3049,32 @@ bool K1EngageTryDisengage() {
     meleePoise.clear();
     enemyRepositionAfter.clear();
     if(CSWCCreature* actor=Actor()) {
-        actor->GetServerCreature()->SetCombatMode(0,0);actor->SetCombatMode(0);
+        actor->SetEngagedState(0);
+        if (auto* creature=actor->GetServerCreature()) creature->SetCombatMode(0,0);
+        actor->SetCombatMode(0);
     }
     g_pAppManager->m_pClientExoApp->SetCombatMode(0);
     // Native combat can end during the final swing. Its follow target then
     // belongs to the outgoing rig, so appearance restoration invalidates it.
     // SetCombatMode(0) is already a no-op in that case: rebind through the native
     // service after the native body exists, preserving the displayed orbit.
-    if(auto* actor=Actor())if(module&&module->m_pCamera&&actor->GetCameraFollowPart()){
+    if(!nativeScene)if(auto* actor=Actor())if(module&&module->m_pCamera&&actor->GetCameraFollowPart()){
         auto* behavior=module->m_pCamera->GetBehavior(-1);
         if(!behavior||behavior->GetType()==BEHAVIOR_CAMERA_ON_A_STICK){
             module->SetCameraFollow(actor->m_objectId,0);
             SeedNativeCameraOrbit(module->m_pCamera,actor,exitEye);
         }
     }
-    fprintf(stderr,"K1_ENGAGE mode=exploration\n");return true;
+    fprintf(stderr,"K1_ENGAGE mode=exploration scene=%d\n",nativeScene);
+}
+void K1EngageEndForScene() {
+    if (K1EngageEngaged() || K1EngagePlanning()) EndEngagement(true);
+}
+bool K1EngageTryDisengage() {
+    if (!K1EngageEnabled()) return true;
+    if (Spotted(true)) { fprintf(stderr,"K1_ENGAGE disengage=denied reason=sight_or_pursuit\n"); return false; }
+    EndEngagement(false);
+    return true;
 }
 static bool CanCancelQueuedActions(CSWSCreature* actor) {
     return state.mode != K1EngageState::Mode::Exploration && !nativeActionBody &&
@@ -2376,7 +3094,8 @@ static bool EncounterWon(CSWSCreature* actor) {
     if (!actor || Spotted() || encounter.empty()) return false;
     for (auto id : encounter) {
         CSWSCreature* enemy = g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(id);
-        if (enemy && !enemy->GetDead() && enemy->GetArea() == actor->GetArea()) return false;
+        if (enemy && !CombatDown(enemy) && enemy->GetArea() == actor->GetArea() &&
+            enemy->GetReputation(actor->m_objectId,0)<=10) return false;
     }
     return true;
 }
@@ -2397,19 +3116,170 @@ static bool YieldPlayerNative(CSWCCreature* actor) {
     BeginUtilityBlend(actor->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1),outgoing,false);
     return true;
 }
+// Stock nonlethal duel opponents resolve the 1 HP loss in their end-round script.
+static unsigned long long arenaRoundEnd=OBJECT_INVALID;
+static bool HasArenaRoundEndScript(CSWSCreature* actor) {
+    return actor->m_scripts[CSWSCreature::CREATURE_SCRIPT_ENDROUND].CompareNoCase("k_def_combend01") &&
+        actor->m_scripts[CSWSCreature::CREATURE_SCRIPT_USERDEFINE].CompareNoCase("k_ptar_dueler_ud");
+}
+void K1EngageQueueArenaRoundEnd(CSWSCreature* victim, CSWSCreature* attacker) {
+    if (!victim || !attacker || !victim->m_bPlayerCharacter || !victim->m_bMin1HP ||
+        victim->GetCurrentHitPoints(0)!=1 || victim->GetArea()!=attacker->GetArea() ||
+        (!K1EngageEngaged() && !K1EngagePlanning()) || attacker->m_pCombatRound->m_bRoundStarted ||
+        !HasArenaRoundEndScript(attacker)) return;
+    auto* server=g_pAppManager->m_pServerExoApp;
+    if (server->GetModuleName().CompareNoCase("tar_m02ae")) arenaRoundEnd=attacker->m_objectId;
+}
+static void DispatchArenaRoundEnd() {
+    if (arenaRoundEnd==OBJECT_INVALID) return;
+    const auto id=arenaRoundEnd;
+    arenaRoundEnd=OBJECT_INVALID;
+    auto* server=g_pAppManager->m_pServerExoApp;
+    auto* attacker=server->GetCreatureByGameObjectID(id);
+    auto* player=server->GetPlayerCreature();
+    if (!attacker || !player || CombatDown(attacker) || !player->m_bMin1HP ||
+        player->GetCurrentHitPoints(0)!=1 || attacker->GetArea()!=player->GetArea() ||
+        !server->GetModuleName().CompareNoCase("tar_m02ae")) return;
+    auto script=attacker->m_scripts[CSWSCreature::CREATURE_SCRIPT_ENDROUND];
+    int inProgress=0,over=0;
+    server->GetGlobalVariableTable()->GetValueBoolean(CExoString("TAR_DUELINPROGRESS"),inProgress);
+    server->GetGlobalVariableTable()->GetValueBoolean(CExoString("TAR_DUELOVER"),over);
+    if (inProgress && !over && HasArenaRoundEndScript(attacker)) {
+        K1EngageEndForScene();
+        g_pVirtualMachine->RunScript(&script,id,1);
+    }
+}
+#include "include/k1storyfadeprobe.h"
+#include "include/k1storyarenaprobe.h"
 void K1EngageUpdate(float) {
     if (!K1EngageEnabled()) return;
+    DispatchArenaRoundEnd();
+    StoryFadeProbeTick();
+    StoryArenaProbeTick();
+    const auto* sceneGui=g_pAppManager->m_pClientExoApp->GetInGameGui();
+    if (sceneGui && (sceneGui->m_nGlobalDialogState || sceneGui->m_dialogInputActive)) {
+        K1EngageEndForScene();
+        return;
+    }
     PresentationProbeTick();
     ArenaTick();
     SandboxTick();
     if(sandboxMenuOpen)return;
     IntegrationTick();
+    CSWCCreature* actor = Actor();
+    auto* oldActor = actorId != OBJECT_INVALID
+        ? g_pAppManager->m_pClientExoApp->GetCreatureByGameObjectID(actorId) : nullptr;
+    if (actor && CombatDown(actor->GetServerCreature()) &&
+        (K1EngageEngaged() || K1EngagePlanning()))
+        EndEngagement(false);
+    const bool changedLeader = actor && oldActor && actor != oldActor && K1EngageEngaged() &&
+        (EngagePartyMember(actor->GetServerCreature()) ||
+         EngagePartyMember(oldActor->GetServerCreature()));
+    if (changedLeader) Plan();
+    // Release the old player rig before granting it to AI, and release the
+    // new player's NPC rig before entering player combat.
+    UpdateStorySpirit(ServerActor());
+    UpdateNpcPlayback();
+    if (changedLeader && !IsGamePaused()) K1EngageEnter();
     // Check the completed attack/movement state even on early native-ownership returns.
     struct PoiseUpdate {~PoiseUpdate(){UpdateMeleePoise();}} poiseUpdate;
-    UpdateNpcPlayback();
     UpdateDismemberCorpses();
-    CSWCCreature* actor = Actor();
+    static unsigned long long spacingEnemy=OBJECT_INVALID;
+    static long long spacingSpawnedAt=0;
+    if(const char* fixture=std::getenv("K1_ENGAGE_RANGED_FIXTURE")) {
+        static int stage=0;
+        if(actor && actor->GetServerCreature() && actor->GetServerCreature()->GetArea() &&
+           !g_pAppManager->m_pClientExoApp->m_pInternal->m_bAreaNotReadyToDisplay) {
+            if(stage==0) {
+                stage=EquipFixtureWeapon(actor->GetServerCreature(),fixture,CSWInventory::SLOT_RIGHTWEAPON)?1:-1;
+                if(stage==1 && std::getenv("K1_ENGAGE_RANGED_DUAL_FIXTURE") &&
+                   !EquipFixtureWeapon(actor->GetServerCreature(),fixture,CSWInventory::SLOT_LEFTWEAPON)) stage=-1;
+                if(const char* rank=std::getenv("K1_ENGAGE_RANGED_RANK_FIXTURE")) {
+                    const int level=std::atoi(rank);
+                    auto* stats=actor->GetServerCreature()->m_pStats;
+                    for(const auto& mode:rangedModes) {
+                        if(mode.feat && !stats->HasFeat(mode.feat)) stats->AddFeat(mode.feat);
+                        if(level>=2 && mode.improved && !stats->HasFeat(mode.improved)) stats->AddFeat(mode.improved);
+                        if(level>=3 && mode.master && !stats->HasFeat(mode.master)) stats->AddFeat(mode.master);
+                    }
+                }
+                fprintf(stderr,"K1_PLAYER_RANGED_FIXTURE stage=%d\n",stage);
+            } else if(stage==1 && RangedWeapon(actor)) {
+                K1EngageDetected(false);
+                stage=K1EngageEnter()?2:-1;
+                fprintf(stderr,"K1_PLAYER_RANGED_FIXTURE engage=%d family=%d\n",stage,
+                        actor->GetAnimationBase()->m_nWeaponClass);
+                if(const char* target=std::getenv("K1_ENGAGE_RANGED_TARGET")) {
+                    auto* server=actor->GetServerCreature();
+                    const char* spacing=std::getenv("K1_ENGAGE_NPC_SPACING_TEST");
+                    const bool distant=spacing && (!strcmp(spacing,"far") || !strcmp(spacing,"recovery_far"));
+                    const bool midrange=spacing && !strcmp(spacing,"midrange");
+                    Vector spawn=server->m_position+server->m_orientation*(midrange?6.f:spacing?2.f:4.f);
+                    if(distant) {
+                        auto* area=static_cast<CSWSArea*>(server->GetArea());
+                        for(int i=0;i<32;++i) {
+                            const float yaw=i*6.283185307f/32.f;
+                            Vector point=server->m_position+Vector(std::cos(yaw),std::sin(yaw),0)*9.f;
+                            point.z=area->ComputeHeight(point,1,nullptr);
+                            CWalkHitInfo hit={};
+                            if(!area->PositionWalkable(point) ||
+                               g_pAppManager->m_pServerExoApp->TestDirectLine(server->m_objectId,area->m_resRef,
+                                   server->m_position,point,server->m_pPathfindInfo->m_fPersonalSpace,
+                                   server->m_pPathfindInfo->m_fHeight,1,&hit)!=1) continue;
+                            spawn=point;
+                            break;
+                        }
+                    }
+                    auto* npc=SpawnArenaOpponent(server,spawn,true,false,false,target);
+                    if(npc) {
+                        npc->m_bPlot=0;
+                        npc->m_bMin1HP=1;
+                        npc->m_bCommandable=spacing!=nullptr;
+                        npc->m_bPassiveAttackBehaviour=!spacing;
+                        if(spacing) {
+                            // Keep the installed-map pursuit fixture within one
+                            // continuous stretch of walkmesh.
+                            if(!strcmp(spacing,"far")) NativeNpcRightItem(npc)->GetBaseItem()->m_fMaxRange=6.f;
+                            npc->AddToVisibleList(server->m_objectId,1,0,0,0);
+                            if(const char* feat=std::getenv("K1_ENGAGE_NPC_BLASTER_FIXTURE")) {
+                                const int index=std::atoi(feat);
+                                for(int i=1;i<rangedModeCount;++i) if(index==-1 || i==index) {
+                                    const auto& mode=rangedModes[i];
+                                    for(int id:{mode.feat,mode.improved,mode.master})
+                                        if(id && !npc->m_pStats->HasFeat(id)) npc->m_pStats->AddFeat(id);
+                                }
+                            }
+                            if(std::getenv("K1_ENGAGE_NPC_DUAL_FIXTURE"))
+                                EquipFixtureWeapon(npc,"g_w_blstrpstl001",CSWInventory::SLOT_LEFTWEAPON);
+                            spacingEnemy=npc->m_objectId;
+                            spacingSpawnedAt=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime();
+                            if(!strcmp(spacing,"close")) {
+                                auto* blade=new CSWSItem(OBJECT_INVALID);
+                                if(!blade->LoadFromTemplate(CResRef("g_w_vbroshort01")) ||
+                                   !npc->AcquireItem(&blade,OBJECT_INVALID,OBJECT_INVALID,1)) delete blade;
+                            }
+                        }
+                    }
+                    fprintf(stderr,"K1_PLAYER_RANGED_FIXTURE target=%d\n",npc!=nullptr);
+                }
+            }
+        }
+    }
+    if(spacingEnemy!=OBJECT_INVALID && actor) {
+        const char* test=std::getenv("K1_ENGAGE_NPC_SPACING_TEST");
+        auto* server=g_pAppManager->m_pServerExoApp;
+        auto* npc=server->GetCreatureByGameObjectID(spacingEnemy);
+        const auto elapsed=server->GetWorldTimer()->GetSnapshotTime()-spacingSpawnedAt;
+        if(test && !strcmp(test,"close") && npc && NpcRangedEquipped(npc) && elapsed>650000) {
+            const float distance=elapsed>1650000 && elapsed<2150000?3.6f:1.7f;
+            const Vector point=npc->m_position+npc->m_orientation*distance;
+            actor->GetServerCreature()->SetPosition(point,0,0,0);
+            actor->SetPosition(point);
+            actor->m_desiredPosition=point;
+        }
+    }
     if(actor && state.mode!=K1EngageState::Mode::Exploration && NativeStatusAnimation(actor->GetServerCreature())) {
+        if(playerRanged.engaged) CancelRangedShot();
         if(EncounterWon(actor->GetServerCreature())) {K1EngageTryDisengage();return;}
         if(!YieldPlayerNative(actor)) Plan();
         if(std::getenv("K1_ENGAGE_FORCE_TARGET_TEST") && actor->GetServerCreature()->m_nState==EFFECT_STATE_CHOKE) {
@@ -2467,6 +3337,23 @@ void K1EngageUpdate(float) {
     // combat lifetime alive so its eight-second timeout cannot power down us.
     MaintainSaberCombat(actor);
     const bool nativeQueued = NativeUtilityQueued(actor->GetServerCreature());
+    auto* ranged=RangedWeapon(actor);
+    if(playerRanged.engaged != (ranged!=nullptr) ||
+       (ranged && ranged->m_objectId!=playerRanged.weapon)) {Plan();return;}
+    if(ranged) {
+        if(EncounterWon(actor->GetServerCreature())) {K1EngageTryDisengage();return;}
+        if(nativeQueued || nativeActionBody) {
+            CancelRangedShot();
+            if(nativeQueued) nativeActionBody=true;
+            else {
+                CompleteReleasedUtilityRound(actor->GetServerCreature());
+                nativeActionBody=false;
+            }
+            return;
+        }
+        UpdatePlayerRanged(actor);
+        return;
+    }
     if (nativeActionBody && nativeQueued) return;
     // Sight/pursuit loss permits the explicit Disengage button. Automatic exit is
     // victory over known participants, not a transient empty native action queue.
@@ -2599,10 +3486,11 @@ void K1EngageUpdate(float) {
         meleePoise[actor->GetServerCreature()->m_objectId].blockReaction=-1;
         NotePoiseActivity(actor->GetServerCreature(),"swing");
         ++attackSerial;
+        meleePoise[actor->GetServerCreature()->m_objectId].BeginSwing(attackSerial,attackNow);
         fprintf(stderr,"K1_ENGAGE attack=%s\n",currentAttack);
     }
     bool moving=keyW!=keyS || keyA!=keyD || movement.x*movement.x+movement.y*movement.y>.04f;
-    bool walk=keyShift||state.ForceWalk();
+    bool walk=EngageWalkRequested()||state.ForceWalk();
     const char* base=state.Guarding() ? "j_guard" : "j_idle";
     if(moving) {
         if(keyW!=keyS) base=keyS ? (walk?"j_backwalk":"j_backrun") : (walk?"j_walk":"j_run");
@@ -2630,6 +3518,10 @@ void K1EngageUpdate(float) {
             AnimRun::kAnimOverlay|AnimRun::kAnimNoBlendIn|(state.attacking?AnimRun::kAnimOnce:0),attackTime);
         fprintf(stderr,"K1_ENGAGE pose base=%s overlay=%s rate=%g\n",base,overlay?overlay:"none",state.attacking?PlayerMeleeRate():1.f);
     }
+    if(state.attacking && overlay) {
+        if(auto* run=body->GetAnimation(const_cast<char*>(overlay),nullptr,nullptr))
+            run->m_fSpeed=PlayerMeleeRate();
+    }
     if(block>=0) {
         float t=0,len=0;
         if(body->GetAnimation(const_cast<char*>(overlay),&t,&len)) {
@@ -2641,6 +3533,26 @@ void K1EngageUpdate(float) {
     }
 }
 void K1EngageCycleStance() {
+    if(K1EngageEnabled() && !sandboxMenuOpen && RangedWeapon(Actor())) {
+        auto* actor=ServerActor();
+        if(playerRanged.charging) {
+            playerRanged.charging=playerRanged.pending=false;
+            playerRanged.animationEnds=0;
+        }
+        playerRanged.requested=playerRanged.chargeReleased=false;
+        ClearRangedVisuals();
+        if (HasCompanionStancePreferences(actor)) {
+            int mode=std::max(0,CompanionBlasterPreference(actor));
+            do {
+                mode=(mode+1)%rangedModeCount;
+            } while (mode && !KnownRangedFeat(actor,rangedModes[mode]));
+            playerRanged.mode=mode;
+            actor->m_scriptVars.SetInt(CExoString(companionBlasterStance),mode,0);
+        } else {
+            playerRanged.mode=(playerRanged.mode+1)%rangedModeCount;
+        }
+        return;
+    }
     if(!K1EngageEnabled() || !std::getenv("K1_ENGAGE_SANDBOX") || sandboxMenuOpen ||
        StaffMode() || DualMode() || !Supported(Actor()))return;
     const bool hasBlue=g_pExoResMan->Exists(CResRef("k1jablue"),RESTYPE_MDL,static_cast<unsigned int*>(nullptr)) &&
@@ -2648,13 +3560,20 @@ void K1EngageCycleStance() {
     const bool hasPurple=g_pExoResMan->Exists(CResRef("k1japurp"),RESTYPE_MDL,static_cast<unsigned int*>(nullptr)) &&
         g_pExoResMan->Exists(CResRef("k1japurp"),RESTYPE_MDX,static_cast<unsigned int*>(nullptr));
     const int next=NextSingleStance(hasBlue,hasPurple);
+    if(next==SelectedSingleStance())return;
     const char* resource=SingleStanceResource(next);
     if(!g_pExoResMan->Exists(CResRef(resource),RESTYPE_MDL,static_cast<unsigned int*>(nullptr)) ||
        !g_pExoResMan->Exists(CResRef(resource),RESTYPE_MDX,static_cast<unsigned int*>(nullptr))) {
         fprintf(stderr,"K1_STANCE_UNAVAILABLE resource=%s\n",resource);return;
     }
     // Existing rig replacement cancels outgoing swings and contacts.
-    redSelection=next;
+    auto* actor=ServerActor();
+    if (HasCompanionStancePreferences(actor)) {
+        actor->m_scriptVars.SetInt(CExoString(companionMeleeStance),next,0);
+    } else {
+        redSelection=next;
+        playerSelectedStance=true;
+    }
     fprintf(stderr,"K1_STANCE_SELECTED red=%d blue=%d purple=%d resource=%s\n",RedMode(),BlueMode(),PurpleMode(),PlayerRigResource());
 }
 void K1EngageKey(int code,bool down) {
@@ -2668,6 +3587,11 @@ void K1EngageReleaseHeldInput() {
     keyW=keyS=keyA=keyD=keyShift=false;movement.Clear();
     state.rightHeld=state.leftHeld=state.holdChain=state.attackRequested=false;
     dualGuardAfterNative=false;contactGuardClock={};
+    CancelRangedShot();
+}
+bool K1EngageRangedGait(const CSWCCreature* actor) {
+    return playerRanged.engaged && !nativeActionBody && K1EngageActive() &&
+        actor && actor->m_objectId==playerRanged.actor;
 }
 bool K1EngageLook(int dx,int dy) {
     if(!K1EngageActive()) return false;
@@ -2689,15 +3613,18 @@ bool K1EngageControl(CSWPlayerControl* control,float dt) {
     Vector facing(std::cos(aimYaw),std::sin(aimYaw),0);
     actor->SetOrientation(facing);actor->SetDesiredWalkOrientation(facing);actor->SetDesiredStationaryOrientation(facing);
     actor->GetServerCreature()->SetOrientation(facing);
-    bool walk=keyShift||state.ForceWalk();control->SetPlayerWalking(walk);
+    bool walk=EngageWalkRequested()||state.ForceWalk();control->SetPlayerWalking(walk);
     float dx,dy;
-    movement.Step(float(int(keyW)-int(keyS)),float(int(keyD)-int(keyA)),aimYaw,
-        NativeMoveSpeed(actor->GetServerCreature(),walk),dt,dx,dy);
+    const float forward=float(int(keyW)-int(keyS)),right=float(int(keyD)-int(keyA));
+    const float cap=NativeMoveSpeed(actor->GetServerCreature(),walk)*(forward<0.f?BackpedalSpeedScale(walk):1.f);
+    movement.Step(forward,right,aimYaw,cap,dt,dx,dy);
+    if(forward && std::getenv("K1_ENGAGE_BACKPEDAL_TEST"))
+        fprintf(stderr,"K1_BACKPEDAL player walk=%d backward=%d cap=%.4f\n",walk,forward<0.f,cap);
     // JKA runs/walks while its render controller turns the legs toward movement;
     // the unused RUNSTRAFE ranges in the owned GLA are identical right-moving poses.
-    float forward=float(int(keyW)-int(keyS)),right=float(int(keyD)-int(keyA));
     float targetYaw=0;
-    if(forward || right) targetYaw=forward<0 ? std::atan2(right,-forward) : std::atan2(-right,forward);
+    const bool t3=actor->GetServerCreature()->m_pStats->m_nAppearanceType==2;
+    if(!t3 && (forward || right)) targetYaw=forward<0 ? std::atan2(right,-forward) : std::atan2(-right,forward);
     // Intentional prototype limit after gameplay review: retain the JKA spine
     // controller, but limit the additional live movement turn to +/-45 degrees.
     targetYaw=std::max(-.7853981634f,std::min(.7853981634f,targetYaw));
@@ -2708,27 +3635,87 @@ bool K1EngageControl(CSWPlayerControl* control,float dt) {
     float front=movement.x*facing.x+movement.y*facing.y;
     float side=movement.x*facing.y-movement.y*facing.x;
     actor->SetSWAnimationSpeed(front,side);
+    if(K1EngageRangedGait(actor)) {
+        const float speed=std::sqrt(front*front+side*side);
+        const bool moving=speed>.05f;
+        const float spread=RangedSpread(moving,walk,rangedModes[playerRanged.mode].feat,
+            DexterityModifier(actor->GetServerCreature()));
+        playerRanged.spread+=(spread-playerRanged.spread)*std::min(1.f,std::max(0.f,dt)*14.f);
+        const bool backward=keyS && !keyW;
+        unsigned short animation=!moving?SERVER_ANIMATION_READY:walk?SERVER_ANIMATION_WALK:SERVER_ANIMATION_RUN;
+        if(t3 && moving && !forward && right)
+            animation=right>0?SERVER_ANIMATION_STRAFE_RIGHT:SERVER_ANIMATION_STRAFE_LEFT;
+        const int gait=animation*2+(moving && backward);
+        if(playerRanged.gait!=gait) {
+            playerRanged.gaitFrom=playerRanged.gaitPose;
+            playerRanged.gaitBlend=0.f;
+            playerRanged.gait=gait;
+        }
+        actor->m_animationSpeed=moving?(backward?-1.f:1.f)*speed/NativeMoveSpeed(actor->GetServerCreature(),walk):1.f;
+        actor->SetAnimation(animation,0,0);
+        if(std::getenv("K1_ENGAGE_RANGED_TEST")) {
+            static int previous=-1;
+            if(previous!=gait) {
+                const auto* body=actor->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1);
+                fprintf(stderr,"K1_PLAYER_RANGED_GAIT animation=%d clip=%s moving=%d walking=%d backward=%d key_s=%d yaw=%g\n",animation,
+                        body && body->m_paAnimations.m_count?
+                            body->m_paAnimations.m_pData[body->m_paAnimations.m_count-1]->m_pAnimation->m_szName:"none",
+                        moving,walk,backward,keyS,aimYaw);
+                previous=gait;
+            }
+        }
+    }
     return true;
 }
-static Quaternion EngageOrbit(float pivotHeight) {
+static Quaternion EngageOrbit(float pivotHeight,float radius=engageOrbitRadius) {
     // Positive pitch looks up and lowers the eye by radius * sin(pitch).
     const float clearance=CameraPersonalSpace+engageCameraFloorMargin;
     const float availableDrop=std::max(0.f,pivotHeight-clearance);
-    const float upLimit=std::asin(std::min(1.f,availableDrop/engageOrbitRadius));
+    const float upLimit=std::asin(std::min(1.f,availableDrop/radius));
     aimPitch=std::min(aimPitch,upLimit);
     constexpr float halfPi=1.5707963267948966f;
     return Quaternion(Vector(0,0,1),aimYaw-halfPi)*Quaternion(Vector(1,0,0),halfPi+aimPitch);
 }
 
+static Vector SafeRangedCameraEye(CSWCCreature* actor,CAurScene* scene,const Quaternion& orbit,
+                                  const Vector& pivot,const Vector& desired) {
+    const Vector offset=desired-pivot;
+    CHitInfo hit(0,CHitInfo::kMaterialAllButTrigger,0);
+    hit.m_bSkipCharactersAndItems=1;
+    hit.m_bIncludeRoomMeshes=1;
+    hit.m_bSkipCameraLightShafts=1;
+    hit.m_bHonorIgnoreHitCheck=1;
+    hit.m_ignoreList.Add(actor->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1));
+    constexpr float clearance=.17f;
+    float distance=magnitude(offset);
+    if(distance<=.001f) return pivot;
+    const float requestedDistance=distance;
+    const Vector direction=offset/distance;
+    const Vector side=orbit.xdir()*clearance, up=orbit.ydir()*clearance;
+    const Vector offsets[]={Vector(),side,-side,up,-up};
+    for(const Vector& margin:offsets) {
+        Vector impact;
+        hit.ClearOutput();
+        if(scene->HitCheck(pivot,pivot+direction*(requestedDistance+clearance)+margin,&impact,&hit))
+            distance=std::min(distance,std::max(0.f,dot(impact-pivot,direction)-clearance));
+    }
+    return pivot+direction*distance;
+}
+static Vector RangedCameraEye(CSWCCreature* actor,CAurScene* scene,const Quaternion& orbit,const Vector& pivot) {
+    return SafeRangedCameraEye(actor,scene,orbit,pivot,pivot+orbit.zdir()*1.65f+orbit.xdir()*.52f);
+}
+static bool RangedShoulderView() {return playerRanged.engaged && playerRanged.shoulderView;}
+
 bool K1EngageCamera(CSWCameraOnAStick* camera) {
     if(!K1EngageActive() || !camera->m_pTargetObject.m_pObject || !camera->m_pOwner->GetScene()) return false;
     CSWCCreature* actor=Actor();if(!actor) return false;
     // Native on-a-stick eye height is target/camera offset plus style HEIGHT.
-    const float pivotHeight=nativeCameraFollowHeight+camera->m_fHeight+engageCameraHeightTrim;
-    Quaternion q=EngageOrbit(pivotHeight);
+    const float pivotHeight=RangedShoulderView()?nativeCameraHeadHeight+.12f:
+        nativeCameraFollowHeight+camera->m_fHeight+engageCameraHeightTrim;
+    Quaternion q=EngageOrbit(pivotHeight,RangedShoulderView()?1.65f:engageOrbitRadius);
     Vector target=actor->m_position+Vector(0,0,pivotHeight);
     Vector eye=target+q.zdir()*engageOrbitRadius;
-    eye=camera->Control_HitCheckCamera(eye);
+    eye=RangedShoulderView()?RangedCameraEye(actor,camera->m_pOwner->GetScene(),q,target):camera->Control_HitCheckCamera(eye);
     camera->m_pOwner->SetPosition(eye);camera->m_pOwner->SetOrientation(q);
     camera->m_vLastCameraPosition=eye;camera->m_vLastTargetPosition=target;
     camera->m_fTurn=0;camera->m_fTiltAccel=0;
@@ -2751,10 +3738,12 @@ bool K1EngageCamera(CSWBehaviorCameraCombat* camera) {
     if(!K1EngageActive() || !camera->m_pOwner || !camera->m_pOwner->GetScene()) return false;
     CSWCCreature* actor=Actor();if(!actor) return false;
     // Match CalculateDesiredLocation's neutral height, retaining mouse orbit.
-    const float pivotHeight=nativeCameraHeadHeight+camera->m_fHeight+engageCameraHeightTrim;
-    Quaternion q=EngageOrbit(pivotHeight);
+    const float pivotHeight=RangedShoulderView()?nativeCameraHeadHeight+.12f:
+        nativeCameraHeadHeight+camera->m_fHeight+engageCameraHeightTrim;
+    Quaternion q=EngageOrbit(pivotHeight,RangedShoulderView()?1.65f:engageOrbitRadius);
     Vector target=actor->m_position+Vector(0,0,pivotHeight);
-    Vector eye=camera->DetermineSafePosition(actor,target+q.zdir()*engageOrbitRadius,actor->m_position);
+    Vector eye=RangedShoulderView()?RangedCameraEye(actor,camera->m_pOwner->GetScene(),q,target):
+        camera->DetermineSafePosition(actor,target+q.zdir()*engageOrbitRadius,actor->m_position);
     camera->m_pOwner->SetPosition(eye);camera->m_pOwner->SetOrientation(q);
     camera->m_fTurn=camera->m_fMouseTurn=0;camera->m_bMouseRotating=1;
     return true;
@@ -2768,6 +3757,7 @@ struct EngageCameraBlend {
     Vector shownEye, targetEye, startOffset;
     Quaternion shownOrientation, targetOrientation, startOrientation;
     bool active = false;
+    bool shoulder = false;
     bool applied = false;
     float elapsed = cameraBlendDuration;
 } cameraBlend;
@@ -2850,6 +3840,7 @@ void K1EngagePresentCamera(CAurCamera* camera, float delta) {
         return;
     }
     const bool active = K1EngageActive();
+    const bool shoulder = active && RangedShoulderView();
     const Vector pivot = actor->m_position;
     const bool trace = std::getenv("K1_ENGAGE_CONTROL_TEST") != nullptr;
     if(trace && cameraHandoffTrace>0) {
@@ -2871,8 +3862,10 @@ void K1EngagePresentCamera(CAurCamera* camera, float delta) {
         blend.camera = camera;
         blend.scene = scene;
         blend.active = active;
-    } else if (blend.active != active) {
+        blend.shoulder = shoulder;
+    } else if (blend.active != active || blend.shoulder != shoulder) {
         blend.active = active;
+        blend.shoulder = shoulder;
         blend.startOffset = blend.shownEye - pivot;
         blend.startOrientation = blend.shownOrientation;
         blend.elapsed = 0.f;
@@ -2885,13 +3878,27 @@ void K1EngagePresentCamera(CAurCamera* camera, float delta) {
 
     blend.targetEye = blend.shownEye = camera->GetPosition();
     blend.targetOrientation = blend.shownOrientation = camera->GetOrientation();
+    if(playerRanged.engaged && std::getenv("K1_ENGAGE_RANGED_TEST")) {
+        static int lastStage=-1;
+        const int stage=(shoulder?3:0)+(blend.elapsed>=cameraBlendDuration?2:blend.elapsed>0.f?1:0);
+        if(lastStage!=stage) {
+            const Vector offset=blend.targetEye-pivot;
+            fprintf(stderr,"K1_RANGED_CAMERA stage=%d zoom=%d shoulder=%.3f height=%.3f distance=%.3f\n",
+                    stage,shoulder,dot(offset,blend.targetOrientation.xdir()),offset.z,magnitude(offset));
+            lastStage=stage;
+        }
+    }
     if (blend.elapsed >= cameraBlendDuration) return;
 
     const float t = blend.elapsed / cameraBlendDuration;
     const float weight = t * t * (3.f - 2.f * t);
     blend.shownEye = pivot + BlendCameraOrbit(blend.startOffset, blend.targetEye - pivot, weight);
+    blend.shownOrientation = Interpolate(blend.startOrientation, blend.targetOrientation, weight);
     if (t > 0.f) {
-        if (behavior->GetType() == BEHAVIOR_CAMERA_COMBAT) {
+        if(active && playerRanged.engaged) {
+            blend.shownEye=SafeRangedCameraEye(actor,scene,blend.shownOrientation,
+                pivot+Vector(0,0,nativeCameraHeadHeight+.12f),blend.shownEye);
+        } else if (behavior->GetType() == BEHAVIOR_CAMERA_COMBAT) {
             auto* combat = static_cast<CSWBehaviorCameraCombat*>(behavior);
             blend.shownEye = combat->DetermineSafePosition(actor, blend.shownEye, pivot);
         } else {
@@ -2900,7 +3907,6 @@ void K1EngagePresentCamera(CAurCamera* camera, float delta) {
                 blend.shownEye = follow->Control_HitCheckCamera(blend.shownEye);
         }
     }
-    blend.shownOrientation = Interpolate(blend.startOrientation, blend.targetOrientation, weight);
     camera->SetPosition(blend.shownEye);
     camera->SetOrientation(blend.shownOrientation);
     blend.applied = true;
@@ -2910,7 +3916,7 @@ bool K1EngageOwnsAnimation(Gob* model) {
     if(NpcOwnsBody(model)) return true;
     if((!K1EngageEngaged() && !retainedPlanningPose) || model!=loadedBody) return false;
     CSWSCreature* actor=ServerActor();
-    return actor && !actor->GetDead() && !NativeStatusAnimation(actor);
+    return actor && !CombatDown(actor) && !NativeStatusAnimation(actor);
 }
 bool K1EngageAlignSword(Gob* weapon) {
     if(!weapon || !SwordModelGeometry(weapon) || K1EngagePoiseBladePercent(weapon)>=0)return false;
@@ -4386,7 +5392,272 @@ void ClearStaffStrafe(Gob* body,float yaw) {
     SetWorldOrientation(arm,normalize(Quaternion(normalize(body->m_qOrientation).ydir(),degrees*weight*.01745329252f)*orientation));
 }
 
+namespace {
+bool IsHk47Body(const Gob* body) {
+    return body && body->m_pModel && !_stricmp(body->m_pModel->m_szName,"p_hk47");
+}
+CExoString RangedAttackClip(CSWCCreature* actor,Gob* body,int animation,int family,int feat) {
+    auto clip=actor->GetAnimationBase()->GetAnimationName(animation);
+    if((family==5 || family==6 || family==7 || family==9) &&
+       (IsHk47Body(body) || !FindAnimation(body->m_pModel,const_cast<char*>(clip.CStr())))) {
+        const int variant=feat==FEAT_POWER_BLAST?4:feat==FEAT_SNIPER_SHOT?3:feat==FEAT_RAPID_SHOT?2:1;
+        char nativeClip[8];
+        snprintf(nativeClip,sizeof(nativeClip),"b%da%d",family,variant);
+        if(FindAnimation(body->m_pModel,nativeClip)) return CExoString(nativeClip);
+    }
+    return clip;
+}
+void ApplyPlayerRangedPose(Gob* body,float delta) {
+    if(!playerRanged.engaged || nativeActionBody || IsGamePaused()) return;
+    auto* actor=Actor();
+    if(!actor || body!=actor->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1)) return;
+    auto& shot=playerRanged;
+    if(shot.gaitBody!=body) {
+        shot.gaitBody=body;
+        shot.gaitPose.clear();
+        shot.gaitFrom.clear();
+        shot.upperPose.clear();
+        shot.upperFrom.clear();
+    }
+    shot.gaitBlend=std::min(1.f,shot.gaitBlend+std::max(0.f,delta)*7.f);
+    const float gaitWeight=shot.gaitBlend*shot.gaitBlend*(3.f-2.f*shot.gaitBlend);
+    size_t gaitIndex=0;
+    auto gait=[&](auto&& self,Part* part)->void {
+        if(part->m_pNode->m_pTree!=body->m_pModel) return;
+        if(gaitIndex<shot.gaitFrom.size() && gaitWeight<1.f) {
+            const auto& from=shot.gaitFrom[gaitIndex];
+            part->m_vLocalPosition=from.position*(1.f-gaitWeight)+part->m_vLocalPosition*gaitWeight;
+            part->m_qLocalOrientation=Interpolate(from.orientation,part->m_qLocalOrientation,gaitWeight);
+        }
+        const BodyPose pose{part,part->m_vLocalPosition,part->m_qLocalOrientation};
+        if(gaitIndex==shot.gaitPose.size()) shot.gaitPose.push_back(pose);
+        else shot.gaitPose[gaitIndex]=pose;
+        ++gaitIndex;
+        for(int i=0;i<part->m_nChildren;++i) self(self,part->m_paChildren[i]);
+    };
+    if(!body->m_pPart) return;
+    gait(gait,body->m_pPart);
+    const bool hk47=IsHk47Body(body);
+    auto* pelvis=body->GetPart(const_cast<char*>(hk47?"Pelvis":"pelvis_g"));
+    auto* left=body->GetPart(const_cast<char*>(hk47?"L_thigh":"lthigh_g"));
+    auto* right=body->GetPart(const_cast<char*>(hk47?"R_thigh":"rthigh_g"));
+    auto* torso=body->GetPart(const_cast<char*>(hk47?"InnerTorso":"torso_g"));
+    auto* chest=body->GetPart(const_cast<char*>(hk47?"Fore_body":"torsoUpr_g"));
+    auto* neck=body->GetPart(const_cast<char*>(hk47?"Neck":"neck_g"));
+    auto* head=body->GetPart(const_cast<char*>(hk47?"head":"headhook"));
+    const Quaternion legs(Vector(0,0,1),legsYaw);
+    for(auto* thigh:{left,right}) if(thigh && legsYaw!=0.f) {
+        Vector position;Quaternion orientation;
+        thigh->GetWorld(position,orientation);
+        SetWorldOrientation(thigh,legs*orientation);
+    }
+    const bool stationary=movement.Speed()<.05f;
+    auto centerHead=[&]() {
+        if(stationary) return;
+        // Keep the native neck pitch and roll. Remove gait yaw inherited
+        // from the shoulders so the head stays directed along movement aim.
+        auto* joint=head?head:neck;
+        if(!joint) return;
+        Vector unused;Quaternion bind,world;
+        BindFrame(joint,unused,bind);
+        joint->GetWorld(unused,world);
+        const Quaternion reference=body->m_qOrientation*bind;
+        const Vector facing=Rotate(world,Rotate(Inverse(reference),Vector(std::cos(aimYaw),std::sin(aimYaw),0.f)));
+        if(facing.x*facing.x+facing.y*facing.y>.001f)
+            SetWorldOrientation(joint,Quaternion(Vector(0,0,1),WrapMotionAngle(aimYaw-std::atan2(facing.y,facing.x)))*world);
+    };
+    auto pitchUpperBody=[&](float weight) {
+        if(!chest || weight<=0.f) return;
+        Vector position;Quaternion orientation;
+        chest->GetWorld(position,orientation);
+        const Vector rightAxis(std::sin(aimYaw),-std::cos(aimYaw),0.f);
+        SetWorldOrientation(chest,Quaternion(rightAxis,aimPitch*weight)*orientation);
+        if(stationary && std::getenv("K1_ENGAGE_RANGED_TEST")) {
+            static float lastPitch=100.f;
+            if(std::fabs(aimPitch-lastPitch)>.04f) {
+                Vector unused;Quaternion posed;
+                chest->GetWorld(unused,posed);
+                fprintf(stderr,"K1_RANGED_IDLE_AIM pitch=%.3f applied=%.3f chest=%.3f,%.3f,%.3f,%.3f\n",
+                        aimPitch,aimPitch*weight,posed.w,posed.x,posed.y,posed.z);
+                lastPitch=aimPitch;
+            }
+        }
+    };
+    const auto now=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime();
+    const bool recoil=!shot.charging && now<shot.animationEnds;
+    const bool running=shot.gait/2==SERVER_ANIMATION_RUN;
+    const int chosenFeat=rangedModes[shot.mode].feat;
+    const bool special=chosenFeat==FEAT_POWER_BLAST || chosenFeat==FEAT_SNIPER_SHOT;
+    const bool keepRaised=(shot.shoulderView && !running) || (stationary && special) || (shot.held && !special);
+    const bool raising=keepRaised || recoil || shot.charging;
+    const float step=std::min(1.f,std::max(0.f,delta)*10.f);
+    shot.raise=raising?std::min(1.f,shot.raise+step):std::max(0.f,shot.raise-step);
+    if(std::getenv("K1_ENGAGE_RANGED_TEST")) {
+        static int lastRaise=-1;
+        const int raiseStage=shot.raise>=1.f?2:shot.raise>0.f?1:0;
+        if(lastRaise!=raiseStage) {
+            fprintf(stderr,"K1_RANGED_RAISE stage=%d held=%d zoom=%d recoil=%d pitch=%.3f running=%d feat=%d\n",
+                    raiseStage,shot.held,shot.shoulderView,recoil,aimPitch,running,chosenFeat);
+            lastRaise=raiseStage;
+        }
+    }
+    if(shot.raise<=0.f) {
+        shot.upperPose.clear();
+        shot.upperFrom.clear();
+        pitchUpperBody(stationary?1.f:0.f);
+        centerHead();
+        return;
+    }
+    const bool useShot=(recoil || shot.charging || !raising) && !shot.clip.empty();
+    const auto readyAnimation=actor->UpdateRangedAttackData(special?chosenFeat:0,actor->GetAnimationBase()->m_nWeaponClass);
+    const auto readyClip=RangedAttackClip(actor,body,readyAnimation,
+        actor->GetAnimationBase()->m_nWeaponClass,special?chosenFeat:0);
+    const char* clipName=useShot?shot.clip.c_str():readyClip.CStr();
+    auto* clip=FindAnimation(body->m_pModel,const_cast<char*>(clipName));
+    if(!clip) return;
+    const float progress=recoil?float(now-shot.started)/float(shot.animationEnds-shot.started):1.f;
+    constexpr float powerReadyFraction=.30f;
+    const int discharge=useShot?0:actor->GetServerCreature()->GetWeaponDischargeTime(readyAnimation,0);
+    const float readySample=chosenFeat==FEAT_POWER_BLAST?clip->m_fLength*powerReadyFraction:
+        discharge>0?std::min(clip->m_fLength*.9f,discharge*.001f):clip->m_fLength*.35f;
+    const float raisedTime=useShot?shot.raisedTime:readySample;
+    float time=keepRaised?raisedTime:shot.poseTime;
+    if(shot.charging) {
+        const float charge=std::min(1.f,float(now-shot.started)/float(shot.chargeDuration));
+        const float ready=clip->m_fLength*powerReadyFraction;
+        time=ready+(shot.raisedTime-ready)*charge;
+    } else if(recoil) {
+        const float raw=shot.clipStart+std::max(0.f,progress)*(shot.clipEnd-shot.clipStart);
+        // A held trigger (or shoulder stance) starts and ends each recoil
+        // from the raised pose instead of replaying the clip's draw/lower.
+        const int shotFeat=rangedModes[shot.shotMode].feat;
+        const bool pairedSniper=shotFeat==FEAT_SNIPER_SHOT && shot.leftWeapon!=OBJECT_INVALID;
+        if(keepRaised && shotFeat!=FEAT_POWER_BLAST && !pairedSniper) {
+            const float weight=std::max(0.f,std::min({1.f,progress*8.f,(1.f-progress)*8.f}));
+            time=raisedTime+(std::max(raisedTime-.12f,std::min(raisedTime+.20f,raw))-raisedTime)*weight;
+        } else time=raw;
+    }
+    shot.poseTime=time;
+    const float alpha=shot.raise*shot.raise*(3.f-2.f*shot.raise);
+    if(shot.sampledBody!=body || !shot.sampler) {
+        shot.sampledClip.clear();
+        shot.sampler=std::make_shared<CSWCAnimBase>();
+        if(!shot.sampler->LoadModel(CResRef(body->m_pModel->m_szName),CSWCAnimBase::ANIM_MODEL_BODY)) {
+            shot.sampler.reset();
+            return;
+        }
+        shot.sampledBody=body;
+    }
+    auto* sample=shot.sampler->GetModel(CSWCAnimBase::ANIM_MODEL_BODY);
+    if(!sample) return;
+    auto* name=const_cast<char*>(clipName);
+    if(shot.sampledClip!=clipName) {
+        shot.upperFrom=shot.upperPose;
+        shot.featBlend=shot.upperFrom.empty()?1.f:0.f;
+        sample->PlayAnimation(nullptr,1,0,0);
+        sample->EnableForceAnimations();
+        if(!sample->PlayAnimation(name,0,AnimRun::kAnimNoBlendIn,0)) return;
+        shot.sampledClip=clipName;
+        if(std::getenv("K1_ENGAGE_RANGED_TEST"))
+            fprintf(stderr,"K1_RANGED_POSE_SELECT feat=%d clip=%s ready=%d charge=%d\n",
+                    chosenFeat,clipName,!recoil && !shot.charging,shot.charging);
+        if(std::getenv("K1_ENGAGE_RANGED_TEST") && !shot.upperFrom.empty())
+            fprintf(stderr,"K1_RANGED_FEAT_BLEND clip=%s joints=%zu\n",clipName,shot.upperFrom.size());
+    }
+    sample->Reset();
+    sample->SetAnimationTime(name,time);
+    sample->m_nLastAnimateTick=-1;
+    sample->Animate(.000001f);
+    shot.featBlend=std::min(1.f,shot.featBlend+std::max(0.f,delta)*7.f);
+    const float blend=shot.featBlend*shot.featBlend*(3.f-2.f*shot.featBlend);
+    int applied=0;
+    auto apply=[&](auto&& self,Part* part)->void {
+        if(part->m_pNode->m_pTree!=body->m_pModel) return;
+        if(!YellowRunBasePart(part,pelvis,left,right)) {
+            if(auto* source=sample->GetPart(part->m_pNode->TranslateNodeName())) {
+                if(part==torso) {
+                    Vector unused;Quaternion native,current;
+                    ModelFrame(sample,source,unused,native);
+                    part->GetWorld(unused,current);
+                    SetWorldOrientation(part,Interpolate(current,body->m_qOrientation*native,alpha));
+                } else part->m_qLocalOrientation=Interpolate(part->m_qLocalOrientation,source->m_qLocalOrientation,alpha);
+                // The gait owns the root and torso anchor. Limb translations still
+                // come from the native shot so both hands follow the weapon.
+                if(part!=torso)
+                    part->m_vLocalPosition=part->m_vLocalPosition*(1.f-alpha)+source->m_vLocalPosition*alpha;
+                ++applied;
+            }
+        }
+        for(int i=0;i<part->m_nChildren;++i) self(self,part->m_paChildren[i]);
+    };
+    if(pelvis && left && right && body->m_pPart) apply(apply,body->m_pPart);
+    // Native running twists the pelvis, and some attack clips turn the
+    // shoulders. Align the drawn barrel horizontally without touching gait.
+    auto* weapon=actor->GetModel(CSWCAnimBase::ANIM_MODEL_RIGHT_ITEM_BODY,1);
+    auto* muzzle=weapon?weapon->GetPart(const_cast<char*>("bullethook")):nullptr;
+    auto* attach=weapon && weapon->m_pBehavior?
+        static_cast<CAurBehaviorAttach*>(weapon->m_pBehavior->AsBehaviorAttach()):nullptr;
+    if(chest && muzzle && attach && attach->m_pAttachedPart) {
+        Vector local,unused;Quaternion orientation;
+        ModelFrame(weapon,muzzle,local,orientation);
+        attach->m_pAttachedPart->GetWorld(unused,orientation);
+        const Vector barrel=Rotate(orientation,local);
+        if(barrel.x*barrel.x+barrel.y*barrel.y>.0001f) {
+            const float correction=WrapMotionAngle(aimYaw-std::atan2(barrel.y,barrel.x));
+            chest->GetWorld(unused,orientation);
+            SetWorldOrientation(chest,Quaternion(Vector(0,0,1),correction*alpha)*orientation);
+        }
+    }
+    pitchUpperBody(stationary?1.f:alpha);
+    size_t upperIndex=0;
+    auto blendUpper=[&](auto&& self,Part* part)->void {
+        if(part->m_pNode->m_pTree!=body->m_pModel) return;
+        if(!YellowRunBasePart(part,pelvis,left,right)) {
+            if(blend<1.f && upperIndex<shot.upperFrom.size()) {
+                const auto& previous=shot.upperFrom[upperIndex];
+                part->m_vLocalPosition=previous.position*(1.f-blend)+part->m_vLocalPosition*blend;
+                part->m_qLocalOrientation=Interpolate(previous.orientation,part->m_qLocalOrientation,blend);
+            }
+            const BodyPose pose{part,part->m_vLocalPosition,part->m_qLocalOrientation};
+            if(upperIndex==shot.upperPose.size()) shot.upperPose.push_back(pose);
+            else shot.upperPose[upperIndex]=pose;
+            ++upperIndex;
+        }
+        for(int i=0;i<part->m_nChildren;++i) self(self,part->m_paChildren[i]);
+    };
+    if(pelvis && left && right) blendUpper(blendUpper,body->m_pPart);
+    centerHead();
+    if(std::getenv("K1_ENGAGE_RANGED_TEST")) {
+        static long long reported=0;
+        static long long sampled=0;
+        static bool betweenShots=false;
+        const bool gap=shot.held && !shot.pending && shot.raise>=1.f;
+        if(gap && !betweenShots)
+            fprintf(stderr,"K1_RANGED_HELD_GAP raised=%.3f zoom=%d moving=%d clip_time=%.3f\n",
+                    shot.raise,shot.shoulderView,!stationary,time);
+        betweenShots=gap;
+        if(recoil && reported!=playerRanged.started) {
+            fprintf(stderr,"K1_PLAYER_RANGED_POSE clip=%s upper_joints=%d source_rig=%d\n",
+                    clip->m_szName,applied,IsSourceBody(body));
+            reported=playerRanged.started;
+        }
+        if(recoil && sampled!=playerRanged.started && progress>=.35f) {
+            auto* hand=body->GetPart(const_cast<char*>("rhand"));
+            auto* sampledHand=sample->GetPart(const_cast<char*>("rhand"));
+            const float match=hand && sampledHand?std::fabs(
+                hand->m_qLocalOrientation.w*sampledHand->m_qLocalOrientation.w+
+                hand->m_qLocalOrientation.x*sampledHand->m_qLocalOrientation.x+
+                hand->m_qLocalOrientation.y*sampledHand->m_qLocalOrientation.y+
+                hand->m_qLocalOrientation.z*sampledHand->m_qLocalOrientation.z):0.f;
+            fprintf(stderr,"K1_PLAYER_RANGED_SAMPLE clip=%s progress=%.3f native_time=%.3f hand_match=%.4f\n",
+                    clip->m_szName,progress,time,match);
+            sampled=playerRanged.started;
+        }
+    }
+}
+}
 void K1EngagePose(Gob* body,float delta) {
+    ApplyPlayerRangedPose(body,delta);
     if(PoseNpcBody(body,delta)) return;
     if(body==poseProbeBody && poseProbeReference) {BridgeTorso(body,poseProbeReference,poseProbeTime);return;}
     if(!K1EngageOwnsAnimation(body)) { ApplyUtilityBlend(body, delta); return; }
@@ -4524,7 +5795,8 @@ void K1EngageAfterSceneRender(CAurScene* scene) {
         }
     } resolveContacts;
     TraceNpcBlades(scene);
-    TraceNpcBolts(scene);
+    TraceCombatBolts(scene);
+    FirePlayerRanged(scene);
     if(!K1EngageActive() || !state.attacking || !currentOverlay) {hadBlade=false;return;}
     CSWCCreature* actor=Actor();Gob* body=loadedBody;
     if(!actor || !body || body->m_pScene!=scene || !K1EngageOwnsAnimation(body) || poseRevision==contactRevision) return;
@@ -4577,7 +5849,7 @@ void K1EngageAfterSceneRender(CAurScene* scene) {
 namespace {
 NpcPlayback* FindNpcBody(Gob* body) {
     if(!body) return nullptr;
-    for(auto& entry:npcPlayback) if(entry.second.body==body && entry.second.requested) return &entry.second;
+    for(auto& entry:npcPlayback) if(entry.second.body==body && entry.second.requested && !entry.second.nativeGun && !entry.second.nativeMelee) return &entry.second;
     return nullptr;
 }
 bool NpcOwnsBody(Gob* body) {
@@ -4585,9 +5857,41 @@ bool NpcOwnsBody(Gob* body) {
     // destructors call PlayAnimation while npcPlayback.clear() destroys entries;
     // do not re-enter that container from an unrelated helper Gob's teardown.
     if(!body || body->m_nExternalDataType!=CGameObject::OBJECT_TYPE_CREATURE || !body->m_pExternalData)return false;
-    return K1EngageEnabled() && state.mode!=K1EngageState::Mode::Exploration && FindNpcBody(body);
+    const auto* npc=FindNpcBody(body);
+    return K1EngageEnabled() && npc &&
+        (state.mode!=K1EngageState::Mode::Exploration || CompanionCombatActive(npc->owner->GetServerCreature()));
+}
+void ClearNativeMeleeRun(NpcPlayback& npc) {
+    if(npc.gunGaitClip.empty())return;
+    npc.body->PlayAnimation(const_cast<char*>(npc.gunGaitClip.c_str()),1.f,AnimRun::kAnimRemove,0.f);
+    npc.gunGaitClip.clear();
+    npc.owner->m_animationSpeed=1.f;
 }
 bool SwapNpcRig(NpcPlayback& npc,bool engage) {
+    if(npc.nativeGun || npc.nativeMelee) {
+        auto* owner=npc.owner;
+        if(!owner) return false;
+        StopNpcMove(npc,owner->GetServerCreature());
+        npc.gunReleaseAt=0;
+        npc.gunCharging=npc.gunFollowup=false;
+        npc.gunEffects.reset();
+        npc.gunPoseEnd=0;
+        npc.gunRetreating=false;
+        npc.gunGait=-1;
+        if(npc.nativeMelee)ClearNativeMeleeRun(npc);
+        npc.gunGaitClip.clear();
+        npc.requested=engage;
+        npc.body=owner->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1);
+        npc.previousPhysics=owner->GetServerCreature()->m_position;
+        npc.position=npc.previousPhysics;
+        npc.attacking=false;
+        if (!engage) {
+            owner->m_animationSpeed=1.f;
+            if (CombatDown(owner->GetServerCreature()))
+                owner->GetServerCreature()->SetAnimation(SERVER_ANIMATION_DEAD_2);
+        }
+        return npc.body!=nullptr;
+    }
     const auto outgoing=CaptureUtilityPose(npc.body);npc.utilityBlend={};
     auto* owner=npc.owner;
     if(!owner || !owner->m_pCreatureAppearance) return false;
@@ -4597,7 +5901,7 @@ bool SwapNpcRig(NpcPlayback& npc,bool engage) {
         npc.chainSwings=0;npc.threatSince=0;
     }
     CCAppearanceInfo appearance=LiveAppearance(owner);
-    npc.body=nullptr;npc.pose={};npc.nativeIdle.clear();npc.staffGuard.clear();npc.previousBlades.clear();npc.contactBlades=0;npc.base=npc.overlay=nullptr;npc.bladeValid=false;npc.authoredHeadReported=0;
+    npc.body=nullptr;npc.pose={};npc.nativeIdle.clear();npc.staffGuard.clear();npc.malakGuard.clear();npc.previousBlades.clear();npc.contactBlades=0;npc.base=npc.overlay=nullptr;npc.bladeValid=false;npc.authoredHeadReported=0;
     npc.updated=npc.movingUntil=0;npc.legsYaw=0;npc.lastMotion=Vector();
     npc.previousPhysics=owner->GetServerCreature()->m_position;npc.physicsRemainder=.05f;npc.nextSteer=0;
     npc.position=npc.previousPhysics; // Native status/root motion is not a new source gait sample.
@@ -4621,6 +5925,8 @@ bool SwapNpcRig(NpcPlayback& npc,bool engage) {
             npc.facingYaw=std::atan2(owner->m_orientation.y,owner->m_orientation.x);
             npc.previousFacingYaw=npc.facingYaw;
             CacheNativeIdle(fresh,npc.nativeResource.c_str(),&npc.nativeIdle);
+            if(NativeSandboxActor(owner->GetServerCreature()) && IsMalak(owner->GetServerCreature()))
+                CacheNativeIdle(fresh,npc.nativeResource.c_str(),&npc.malakGuard,"g2r1");
             if(npc.staff) CacheNativeIdle(fresh,npc.nativeResource.c_str(),&npc.staffGuard,"g3r1");
             if(npc.dual) CacheNativeIdle(fresh,npc.nativeResource.c_str(),&npc.staffGuard,"g4r1");
         }
@@ -4637,6 +5943,8 @@ bool SwapNpcRig(NpcPlayback& npc,bool engage) {
     }
     fprintf(stderr,"K1_NPC_RIG_%s actor=%llu engage=%d model=%s\n",ok?"READY":"FAIL",npc.id,engage,
         fresh&&fresh->m_pModel?fresh->m_pModel->m_szName:"none");
+    if (!engage && CombatDown(owner->GetServerCreature()))
+        owner->GetServerCreature()->SetAnimation(SERVER_ANIMATION_DEAD_2);
     return ok;
 }
 void ReleaseNpcPlayback() {
@@ -4648,6 +5956,7 @@ void ReleaseNpcPlayback() {
     for(auto& entry:npcPlayback) {
         auto* enemy=g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(entry.first);
         auto& npc=entry.second;
+        StoreNpcPartyAmmo(enemy,npc);
         if(npc.requested && enemy && enemy->GetClientCreature()==npc.owner &&
             npc.owner->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1)==npc.body) SwapNpcRig(npc,false);
     }
@@ -4738,7 +6047,7 @@ struct JkaWorld:K1JkaNav::World {
         if(length2<.0000001f) return result;
         for(int i=0;i<area->m_aObjectsByX.m_count;++i) {
             auto* other=server->GetCreatureByGameObjectID(area->m_aObjectsByX.m_pArray[i]);
-            if(!other || other==actor || other->GetDead() || other->m_bIgnoreCrePath) continue;
+            if(!other || other==actor || CombatDown(other) || other->m_bIgnoreCrePath) continue;
             const Vector offset=from-other->m_position;
             if(std::fabs(offset.z)>std::max(path->m_fHeight,other->m_pPathfindInfo->m_fHeight)) continue;
             const float radius=path->m_fCrePersonalSpace+other->m_pPathfindInfo->m_fCrePersonalSpace+.01f;
@@ -4767,9 +6076,15 @@ struct JkaWorld:K1JkaNav::World {
         return result;
     }
 };
-std::shared_ptr<K1JkaNav::Navigator> BuildNavigation(JkaWorld& world) {
+constexpr float SandboxNavigationRadius = 18.f;
+std::shared_ptr<K1JkaNav::Navigator> BuildNavigation(JkaWorld& world, const Vector* center = nullptr) {
     std::vector<K1JkaNav::Point> points;
     auto add=[&](Vector p) {
+        if (center) {
+            const Vector offset = p - *center;
+            if (offset.x * offset.x + offset.y * offset.y > SandboxNavigationRadius * SandboxNavigationRadius)
+                return;
+        }
         const auto point=JkaPoint(p);
         for(const auto& other:points) if(std::fabs(point.x-other.x)<3.f &&
             std::fabs(point.y-other.y)<3.f && std::fabs(point.z-other.z)<3.f) return;
@@ -4809,9 +6124,12 @@ bool PrepareStoryNpcNavigation(CSWSCreature* actor) {
     if(cached!=npcNavigators.end() && cached->second.area==area && cached->second.space>=space && cached->second.height>=height)return true;
     JkaWorld world(actor);world.clearanceSpace=space;world.clearanceHeight=height;
     if(cached!=npcNavigators.end()){world.clearanceSpace=std::max(space,cached->second.space);world.clearanceHeight=std::max(height,cached->second.height);}
-    auto graph=BuildNavigation(world);if(!graph)return false;
+    const bool sandboxMap=K1IsSandboxModule(g_pAppManager->m_pServerExoApp->GetModuleName());
+    const Vector center=actor->m_position;
+    auto graph=BuildNavigation(world,sandboxMap?&center:nullptr);if(!graph)return false;
     PreparedNavigation prepared;prepared.graph=graph;prepared.area=area;
     prepared.space=world.clearanceSpace;prepared.height=world.clearanceHeight;prepared.generation=++navigationGeneration;
+    prepared.center=center;
     npcNavigators[area->m_objectId]=prepared;
     fprintf(stderr,"K1_STORY_NPC_NAV_PREPARED actor=%llu space=%g height=%g phase=admission\n",actor->m_objectId,prepared.space,prepared.height);
     return true;
@@ -4886,13 +6204,19 @@ void MoveNpcWithJka(NpcPlayback& npc,CSWSCreature* enemy,float dt,long long now)
             wish=JkaPoint(command);
         }
     }
+    const bool backward=dot(KotorPoint(wish),facing)<-.01f;
+    const float moveCap=nav.maxSpeed*(backward?BackpedalSpeedScale(walk):1.f);
+    if(backward) wish=JkaPoint(KotorPoint(wish)*BackpedalSpeedScale(walk));
+    if(std::getenv("K1_ENGAGE_BACKPEDAL_TEST"))
+        fprintf(stderr,"K1_BACKPEDAL npc walk=%d backward=%d cap=%.4f base=%.4f\n",
+                walk,backward,moveCap*K1GroundMove::UnitScale,cap);
     if(npc.physicsRemainder==0) npc.previousPhysics=from;
     npc.physicsRemainder+=dt;
     bool stepped=false;
     while(npc.physicsRemainder>=.05f) {
         npc.previousPhysics=KotorPoint(position);
         auto velocity=JkaPoint(npc.groundVelocity);
-        K1JkaNav::groundMove(position,velocity,wish,.05f,world,nav.maxSpeed);
+        K1JkaNav::groundMove(position,velocity,wish,.05f,world,moveCap);
         npc.groundVelocity=KotorPoint(velocity);
         npc.physicsRemainder-=.05f;stepped=true;
     }
@@ -4937,9 +6261,71 @@ void NpcMoveGoal(NpcPlayback& npc,CSWSCreature* enemy,const Vector& goal,bool wa
         "K1_NPC_NAV actor=%llu decision=%s goal=%g,%g,%g request=%d source=OpenJK_STEER native_move_queued=%d\n",
         npc.id,npc.decision,goal.x,goal.y,goal.z,npc.pathRequests,enemy->GetNodeById(AIACTION_MOVE_TO_POINT)!=nullptr);
 }
+int NpcMinimumVolleyAmmo(const NpcPlayback& npc, CSWSCreature* enemy) {
+    int minimumCost=RangedAmmoCost(enemy,rangedModes[0]);
+    for(int index=1;index<rangedModeCount;++index)
+        if(KnownRangedFeat(enemy,rangedModes[index]))
+            minimumCost=std::min(minimumCost,RangedAmmoCost(enemy,rangedModes[index]));
+    const bool dual=npc.weaponClass==CSWCAnimBase::WEAPON_CLASS_DUAL_BLASTER && RangedWeapon(npc.owner,true);
+    return (dual?2:1)*minimumCost;
+}
+bool TryNpcMeleeFallback(NpcPlayback& npc,CSWSCreature* enemy,float distance,bool detected,long long now) {
+    if(!npc.ranged || !detected || distance>K1EngageEnemyMeleeRange(enemy) ||
+       npc.gunReleaseAt || now<npc.gunMeleeRetryAt || !enemy->m_bCommandable ||
+       (enemy->m_nAIState & 0x84)!=0x84 || NativeUtilityQueued(enemy) ||
+       (!npc.gunRecovering && npc.gunAmmo>=NpcMinimumVolleyAmmo(npc,enemy))) return false;
+    npc.gunMeleeRetryAt=now+750000;
+    auto* repo=enemy->GetItemRepository(1);
+    for(unsigned int i=0;repo && i<repo->ItemListGetCount();++i) {
+        auto* item=repo->ItemListGetItem(i);
+        const auto* base=item?item->GetBaseItem():nullptr;
+        if(!base || !base->m_nWeaponType || base->m_bRangedWeapon) continue;
+        unsigned int slot=CSWInventory::SLOT_RIGHTWEAPON;
+        if(enemy->CanEquipItem(item,&slot,0,0,0)==CSWSCreature::CAN_EQUIP_NO ||
+           slot!=CSWInventory::SLOT_RIGHTWEAPON) continue;
+        const auto itemId=item->m_objectId;
+        const bool equipped=enemy->RunEquip(itemId,slot,1)!=0;
+        if(!equipped) continue;
+        SwapNpcRig(npc,false);
+        fprintf(stderr,"K1_NPC_GUN_MELEE actor=%llu item=%llu ammo=%d\n",npc.id,itemId,npc.gunAmmo);
+        return true;
+    }
+    return false;
+}
+CSWSCreature* NearestGunThreat(CSWSCreature* enemy,CSWSCreature* target,float radius) {
+    auto* server=g_pAppManager->m_pServerExoApp;
+    CSWSCreature* nearest=nullptr;
+    float best=radius;
+    auto consider=[&](CSWSCreature* actor) {
+        if(!actor || actor==enemy || actor->GetArea()!=enemy->GetArea() ||
+           CombatDown(actor) || actor->GetCurrentHitPoints(0)<=0 ||
+           (actor!=target && enemy->GetReputation(actor->m_objectId,0)>10)) return;
+        const float distance=magnitude(actor->m_position-enemy->m_position);
+        if(distance<=best) {best=distance;nearest=actor;}
+    };
+    consider(target);
+    consider(ServerActor());
+    auto* party=server->GetPartyTable();
+    for(int i=0;party && i<party->m_nNumPartyMembers;++i) {
+        const int index=party->m_partyMemberIndex[i];
+        if(index>=0 && index<int(sizeof(party->m_partyMemberID)/sizeof(party->m_partyMemberID[0])))
+            consider(server->GetCreatureByGameObjectID(party->m_partyMemberID[index]));
+    }
+    return nearest;
+}
 void ThinkNpcCombat(NpcPlayback& npc,CSWSCreature* enemy,CSWSCreature* target,long long now,bool detected) {
     auto& force=sandboxActors.count(enemy->m_objectId)?sandboxForces[enemy->m_objectId]:arenaForce;
-    if(now<npc.nextThink) return;
+    const float retreat=npc.ranged?std::min(3.f,enemy->MaxAttackRange(target->m_objectId,0,0)*.3f):0.f;
+    auto* nearby=npc.ranged && detected?NearestGunThreat(enemy,target,retreat+(npc.gunRetreating?.65f:0.f)):nullptr;
+    const bool urgent=nearby && !npc.gunRetreating;
+    if(!urgent && now<npc.nextThink) return;
+    if(urgent) {
+        npc.gunRetreatAt=now;
+        npc.nextPath=now;
+        npc.nextSteer=now;
+        npc.gunRetreating=true;
+    }
+    if(!nearby) npc.gunRetreating=false;
     const float sampleTime=npc.targetSampleAt?float(now-npc.targetSampleAt)/1000000.f:0;
     Vector velocity=sampleTime>0?(target->m_position-npc.targetSample)/sampleTime:Vector();
     if(magnitude(velocity)>10.f) velocity=Vector(); // teleport/re-entry is not target velocity
@@ -4951,8 +6337,9 @@ void ThinkNpcCombat(NpcPlayback& npc,CSWSCreature* enemy,CSWSCreature* target,lo
     if(npc.visible) {npc.lastSeen=target->m_position;npc.lastSeenAt=now;}
     const Vector offset=target->m_position-enemy->m_position;
     const float distance=std::sqrt(offset.x*offset.x+offset.y*offset.y);
-    const Vector toward=distance>.001f?Vector(offset.x/distance,offset.y/distance,0):enemy->m_orientation;
-    const Vector side(-toward.y,toward.x,0);
+    Vector toward=distance>.001f?Vector(offset.x/distance,offset.y/distance,0):enemy->m_orientation;
+    const Vector towardTarget=toward;
+    Vector side(-toward.y,toward.x,0);
     const float reach=K1EngageEnemyMeleeRange(enemy);
     const bool shot=npc.visible && K1EngageEnemyHasClearShot(enemy,target);
     const bool capable=enemy->m_bCommandable && (enemy->m_nAIState & 0x84)==0x84;
@@ -4960,7 +6347,7 @@ void ThinkNpcCombat(NpcPlayback& npc,CSWSCreature* enemy,CSWSCreature* target,lo
     // movement. Powers execute through KotOR's native cost/effect/animation path.
     if(ArenaDarkJedi() && enemy->m_objectId==force.actor && capable && npc.visible &&
         !npc.ranged && !npc.attacking && !npc.parrying && !npc.reaction && !NativeUtilityQueued(enemy) &&
-        ParryAttackReady(enemy->m_objectId,now) && !target->GetDead() && distance<=8.f && now>=force.next) {
+        ParryAttackReady(enemy->m_objectId,now) && !CombatDown(target) && distance<=8.f && now>=force.next) {
         const int spell=enemy->GetCurrentHitPoints(0)<enemy->GetMaxHitPoints(0)/2?
             FORCE_POWER_DRAIN_LIFE:force.nextSpell;
         int slot=0;
@@ -5007,10 +6394,25 @@ void ThinkNpcCombat(NpcPlayback& npc,CSWSCreature* enemy,CSWSCreature* target,lo
             goal=npc.lastSeen;move=true;npc.decision="search_last_seen";
         }
     } else if(npc.ranged) {
-        if(!shot && sideGoal(0,1.2f,true)) {move=true;npc.decision="gunner_find_shot";}
-        else if(shot && distance<3.f && sideGoal(1.1f,.45f,true)) {move=true;npc.decision="gunner_make_space";}
-        else if(!shot) {goal=npc.lastSeen-toward*3.f;move=true;npc.decision="gunner_hunt";}
-        else npc.decision="gunner_stand_shoot";
+        const float maxRange=enemy->MaxAttackRange(target->m_objectId,0,0);
+        if(nearby) {
+            Vector delta=nearby->m_position-enemy->m_position;
+            delta.z=0.f;
+            if(magnitude(delta)>.001f) toward=normalize(delta);
+            side=Vector(-toward.y,toward.x,0);
+        }
+        if(nearby && (sideGoal(1.1f,0.f,false) || sideGoal(1.1f,.65f,true) || sideGoal(1.1f,.65f,false))) {
+            move=true;npc.decision="gunner_make_space";
+        } else if(distance>maxRange) {
+            goal=target->m_position-towardTarget*(maxRange*.80f);
+            move=true;npc.decision="gunner_close_range";
+        } else if(!shot && sideGoal(0,1.2f,true)) {
+            walk=true;
+            move=true;npc.decision="gunner_find_shot";
+        } else if(!shot) {
+            goal=npc.lastSeen-towardTarget*retreat;
+            move=true;npc.decision="gunner_hunt";
+        } else npc.decision="gunner_stand_shoot";
     } else {
         struct JediBindings final:K1JkaAI::Bindings {
             CSWSCreature* actor;Vector facing;
@@ -5041,14 +6443,19 @@ void ThinkNpcCombat(NpcPlayback& npc,CSWSCreature* enemy,CSWSCreature* target,lo
         input.enemyShooting=target==ServerActor()?state.attacking:
             targetNpc!=npcPlayback.end() && targetNpc->second.attacking;
         npc.commands=K1JkaAI::mediumJedi(npc.jedi,input,bindings);
+        if (!npc.allowMeleeWalk && dot(velocity,towardTarget)>.1f &&
+            (distance>reach || !npc.attacking)) {
+            npc.commands.forward=127;
+            npc.commands.right=0;
+        }
         npc.sourceJediCommands=true;
-        walk=npc.commands.walking || npc.parrying;
+        walk=npc.allowMeleeWalk && (npc.commands.walking || npc.parrying);
         move=npc.commands.forward!=0 || npc.commands.right!=0;
         goal=target->m_position;
         npc.decision=npc.commands.forward<0?"jka_jedi_retreat":npc.commands.forward>0?"jka_jedi_advance":
             npc.commands.right?"jka_jedi_strafe":"jka_jedi_hold";
     }
-    if(move) NpcMoveGoal(npc,enemy,goal,walk,now);
+    if(move && !npc.fixedDroid) NpcMoveGoal(npc,enemy,goal,walk,now);
     else {StopNpcMove(npc,enemy);npc.intentWalk=walk;}
     if(previous!=npc.decision && std::getenv("K1_ENGAGE_ENEMY_AI_TEST"))
         fprintf(stderr,"K1_ENEMY_AI actor=%llu ranged=%d decision=%s distance=%g aggression=%d\n",
@@ -5071,7 +6478,7 @@ void ValidateClashEpisodes(long long now) {
         auto npc=npcPlayback.find(entry.first);
         auto weapon=[&](int slot){auto* item=actor && actor->m_pInventory?actor->m_pInventory->GetItemInSlot(slot):nullptr;return item?item->m_objectId:OBJECT_INVALID;};
         const bool swinging=K1EngageOwnsPlayer(entry.first)?state.attacking:(npc!=npcPlayback.end() && npc->second.attacking);
-        if(!actor || !other || actor->GetDead() || other->GetDead() || actor->GetArea()!=other->GetArea() ||
+        if(!actor || !other || CombatDown(actor) || CombatDown(other) || actor->GetArea()!=other->GetArea() ||
            NativeUtilityQueued(actor) || NativeStatusAnimation(actor) || !HasMeleePoise(actor) ||
            (actor!=ServerActor() && npc==npcPlayback.end()) ||
            weapon(CSWInventory::SLOT_RIGHTWEAPON)!=p.clashRight || weapon(CSWInventory::SLOT_LEFTWEAPON)!=p.clashLeft ||
@@ -5082,6 +6489,82 @@ void ValidateClashEpisodes(long long now) {
         if(swinging)p.clashSwing=true;
     }
 }
+// Wampa-style pursuit: keep the target as the navigation goal when sight is
+// lost, then stop within reach for the native standing melee attack.
+// Reference: OpenJK code/game/AI_Wampa.cpp, Wampa_Combat.
+void UpdateNativeMeleeNpc(NpcPlayback& npc,CSWSCreature* enemy,CSWSCreature* target,long long now) {
+    auto* round=enemy->m_pCombatRound;
+    const float dt=npc.updated?std::max(0.f,std::min(.1f,float(now-npc.updated)/1000000.f)):0.f;
+    npc.updated=now;
+    npc.target=target->m_objectId;
+    if(round->m_bRoundPaused) {
+        StopNpcMove(npc,enemy);
+        ClearNativeMeleeRun(npc);
+        return;
+    }
+
+    auto* area=static_cast<CSWSArea*>(enemy->GetArea());
+    const Vector eye(0,0,1.5f);
+    Vector impact;
+    unsigned long long blocker=OBJECT_INVALID;
+    Vector offset=target->m_position-enemy->m_position;
+    const float height=std::fabs(offset.z);
+    offset.z=0.f;
+    const float distance=magnitude(offset);
+    const float reach=enemy->MaxAttackRange(target->m_objectId,0,0)*
+        (K1EngageFastSandboxCreature(enemy->m_objectId)?.85f:1.f);
+    const bool clear=height<=1.5f && area->ClearLineOfSight(enemy->m_position+eye,target->m_position+eye,
+        &impact,&blocker,enemy->m_objectId,target->m_objectId,0,0);
+    const Vector facing=distance>.001f?offset/distance:enemy->m_orientation;
+    npc.facingYaw=std::atan2(facing.y,facing.x);
+    enemy->SetOrientation(facing);
+    npc.owner->SetDesiredWalkOrientation(facing);
+    npc.owner->SetDesiredStationaryOrientation(facing);
+    if(npc.fixedDroid || (clear && distance<=reach)) {
+        const bool moved=npc.hasMove;
+        StopNpcMove(npc,enemy);
+        ClearNativeMeleeRun(npc);
+        if(clear && distance<=reach && !round->m_bRoundStarted && (enemy->m_nAIState & 0x84)==0x84) {
+            const float rate=NativeNpcMeleeEquipped(enemy)?NpcSwingRate(npc):1.f;
+            const int baseMs=K1EngageFastSandboxCreature(enemy->m_objectId)?1200:1500;
+            K1EngageStartSandboxMelee(enemy,target,static_cast<int>(baseMs/rate));
+            npc.owner->m_animationSpeed=rate;
+        }
+        else if(moved)
+            enemy->SetAnimation(SERVER_ANIMATION_READY);
+        return;
+    }
+    // Keep the goal just inside melee reach when visible, and route to the
+    // target itself around occluders.
+    const Vector goal=clear?target->m_position-facing*(reach*.65f):target->m_position;
+    npc.decision=clear?"wampa_close_range":"wampa_pursue";
+    NpcMoveGoal(npc,enemy,goal,false,now);
+    MoveNpcWithJka(npc,enemy,dt,now);
+    const float speed=magnitude(npc.groundVelocity);
+    if(speed<=.05f) {
+        ClearNativeMeleeRun(npc);
+        return;
+    }
+    auto clip=npc.owner->GetAnimationBase()->GetAnimationName(SERVER_ANIMATION_RUN);
+    if ((EngagePartyMember(enemy) || SandboxSelkath(enemy)) && (clip.IsEmpty() ||
+        !FindAnimation(npc.body->m_pModel,const_cast<char*>(clip.CStr()))))
+        clip=CExoString("run");
+    if(clip.IsEmpty())return;
+    const float rate=speed/std::max(.1f,NativeMoveSpeed(enemy,false));
+    auto* name=const_cast<char*>(clip.CStr());
+    auto* run=npc.body->GetAnimation(name,nullptr,nullptr);
+    if(npc.gunGaitClip!=clip.CStr() || !run) {
+        ClearNativeMeleeRun(npc);
+        if(npc.body->PlayAnimation(name,rate,AnimRun::kAnimNoBlendIn,0.f)) {
+            npc.gunGaitClip=clip.CStr();
+            run=npc.body->GetAnimation(name,nullptr,nullptr);
+        }
+    }
+    if(run) {
+        npc.owner->m_animationSpeed=rate;
+        run->m_fSpeed=rate;
+    }
+}
 void UpdateNpcPlayback() {
     auto* server=g_pAppManager->m_pServerExoApp;
     auto* player=ServerActor();
@@ -5090,13 +6573,24 @@ void UpdateNpcPlayback() {
         auto& npc=it->second;
         const bool same=enemy && enemy->GetClientCreature()==npc.owner &&
             npc.owner->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1)==npc.body &&
-            npc.staff==StaffNpc(enemy) && npc.dual==DualNpc(enemy) && npc.red==RedNpc(enemy) && npc.blue==BlueNpc(enemy) &&
-            (!NativeConfiguredNpc(enemy) || npc.weaponClass==NpcWeaponClass(enemy));
-        const bool release=!same || !player || player->GetDead() || enemy->GetDead() ||
-            enemy->m_bPassiveAttackBehaviour || (!enemy->m_bCommandable && !NativeStatusAnimation(enemy)) || enemy->m_bInParty ||
+            npc.ranged==NpcRangedEquipped(enemy) &&
+            (npc.nativeMelee || (npc.staff==StaffNpc(enemy) && npc.dual==DualNpc(enemy) &&
+            npc.singleStance==NpcSingleStance(enemy) &&
+            (!NativeConfiguredNpc(enemy) || npc.weaponClass==NpcWeaponClass(enemy))));
+        const bool companion=CompanionCombatActive(enemy);
+        const bool release=!same || !player || enemy==player || CombatDown(enemy) ||
+            enemy->m_bPassiveAttackBehaviour || (!enemy->m_bCommandable && !NativeStatusAnimation(enemy)) ||
+            (enemy->m_bInParty && !companion) ||
             !SandboxTarget(enemy,player) ||
-            enemy->GetArea()!=player->GetArea() || state.mode==K1EngageState::Mode::Exploration;
+            enemy->GetArea()!=player->GetArea() || (!companion && state.mode==K1EngageState::Mode::Exploration);
         if(release) {
+            StoreNpcPartyAmmo(enemy,npc);
+            if (enemy && EngagePartyMember(enemy) && npc.requested && npc.nativeMelee &&
+                NpcRangedEquipped(enemy) && enemy->m_pCombatRound->m_bRoundStarted &&
+                !enemy->m_pCombatRound->m_bSpellCastRound) {
+                enemy->m_pCombatRound->EndCombatRound(0);
+                if (!CombatDown(enemy)) enemy->SetAnimation(SERVER_ANIMATION_READY);
+            }
             // An armor/body update can recreate an owned native-catalog rig
             // through the appearance hook before this tick sees the new Gob.
             if(NativeConfiguredNpc(enemy) && npc.requested && enemy->GetClientCreature()==npc.owner) {
@@ -5112,7 +6606,9 @@ void UpdateNpcPlayback() {
                     npc.id,enemy!=nullptr,current==npc.owner,same,IsSourceBody(body),
                     body&&body->m_pModel?body->m_pModel->m_szName:"none",int(state.mode));
             }
-            if(same && npc.requested) SwapNpcRig(npc,false);
+            if(npc.requested && enemy && enemy->GetClientCreature()==npc.owner &&
+               npc.owner->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1)==npc.body)
+                SwapNpcRig(npc,false);
             it=npcPlayback.erase(it);
         } else if(npc.requested && (NativeStatusAnimation(enemy) || (NativeUtilityQueued(enemy) && !npc.attacking))) {
             SwapNpcRig(npc,false);
@@ -5121,22 +6617,32 @@ void UpdateNpcPlayback() {
             ++it;
         } else ++it;
     }
-    if(!player || !player->GetArea() || !K1EngageEnemyAIActive(player->m_objectId)) return;
+    if(!player || !player->GetArea() || IsGamePaused()) return;
+    const bool enemyAi = K1EngageEnemyAIActive(player->m_objectId);
     auto* area=static_cast<CSWSArea*>(player->GetArea());
     const long long now=server->GetWorldTimer()->GetSnapshotTime();
     for(int i=0;i<area->m_aObjectsByX.m_count;++i) {
         auto* enemy=server->GetCreatureByGameObjectID(area->m_aObjectsByX.m_pArray[i]);
+        const bool companion=CompanionCombatActive(enemy);
+        if ((!enemyAi && !companion) || (enemy && enemy->m_bInParty && !companion)) continue;
         auto* opponent=SandboxTarget(enemy,player);
         if(enemy && npcPlayback.find(enemy->m_objectId)!=npcPlayback.end() &&
             std::getenv("K1_ENGAGE_ENEMY_AI_TEST") && !enemy->HasTargetBeenDetected(player->m_objectId,1))
             fprintf(stderr,"K1_NPC_NO_DETECTION actor=%llu\n",enemy->m_objectId);
-        if(!enemy || enemy==player || enemy->GetDead() || enemy->m_bInParty || enemy->m_bPlayerCharacter ||
+        if(!enemy || enemy==player || CombatDown(enemy) ||
+            ((enemy->m_bInParty || enemy->m_bPlayerCharacter) && !EngagePartyMember(enemy)) ||
             enemy->m_bPassiveAttackBehaviour || (!enemy->m_bCommandable && !NativeStatusAnimation(enemy)) ||
-            !opponent) continue;
-        if(NativeConfiguredNpc(enemy) && !NativeNpcMeleeEquipped(enemy))continue;
+            !opponent || K1EngageIsAjuntaPall(enemy)) continue;
+        bool nativeMelee=K1EngageSandboxMelee(enemy);
+        const bool fixedDroid=SandboxFixedDroid(enemy->m_objectId) || StoryStationaryNpc(enemy);
+        if(!nativeMelee && NativeConfiguredNpc(enemy) &&
+            !NativeNpcMeleeEquipped(enemy) && !NpcRangedEquipped(enemy))continue;
         auto* controllerPlayer=player;
         auto* target=opponent;
         const bool detected=enemy->HasTargetBeenDetected(target->m_objectId,1)!=0;
+        if (detected && !enemy->m_bInParty && target==player &&
+            std::find(encounter.begin(),encounter.end(),enemy->m_objectId)==encounter.end())
+            encounter.push_back(enemy->m_objectId);
         auto* owner=enemy->GetClientCreature();
         if(!owner) continue;
         auto found=npcPlayback.find(enemy->m_objectId);
@@ -5153,20 +6659,28 @@ void UpdateNpcPlayback() {
         }
         if(found==npcPlayback.end()) {
             if(!detected || NativeUtilityQueued(enemy) || NativeStatusAnimation(enemy)) continue;
+            ReadyStorySherrukSabers(enemy);
             Gob* body=owner->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1);
             const int weaponClass=owner->GetAnimationBase()?owner->GetAnimationBase()->m_nWeaponClass:0;
-            const bool gunner=weaponClass==CSWCAnimBase::WEAPON_CLASS_SINGLE_BLASTER || weaponClass==CSWCAnimBase::WEAPON_CLASS_RIFLE;
+            const bool gunner=NpcRangedEquipped(enemy);
             const char* rig=body && body->m_pModel?NpcRigResource(body->m_pModel->m_szName,enemy):nullptr;
-            if(!rig ||
-                body->m_pAddInModel || enemy->m_pCombatRound->m_bRoundStarted || (!Supported(owner) && !NativeNpcBlunt(owner) && !gunner && !StaffNpc(enemy) && !DualNpc(enemy))) continue;
-            if(!g_pExoResMan->Exists(CResRef(rig),RESTYPE_MDL,static_cast<unsigned int*>(nullptr)) ||
-                !g_pExoResMan->Exists(CResRef(rig),RESTYPE_MDX,static_cast<unsigned int*>(nullptr))) continue;
-            if(std::getenv("K1_ENGAGE_STORY") && !PrepareStoryNpcNavigation(enemy))continue;
-            ConfigureNpcPoise(enemy);
+            if (!rig && (EngagePartyMember(enemy) || SandboxSelkath(enemy)) && NativeNpcMeleeEquipped(enemy))
+                nativeMelee = true;
+            if(!body || !body->m_pModel || (!rig && !gunner && !nativeMelee) ||
+                body->m_pAddInModel || enemy->m_pCombatRound->m_bRoundStarted ||
+                (!Supported(owner) && !NativeNpcBlunt(owner) && !gunner && !nativeMelee &&
+                 !StaffNpc(enemy) && !DualNpc(enemy))) continue;
+            const bool hasRig=rig && g_pExoResMan->Exists(CResRef(rig),RESTYPE_MDL,static_cast<unsigned int*>(nullptr)) &&
+               g_pExoResMan->Exists(CResRef(rig),RESTYPE_MDX,static_cast<unsigned int*>(nullptr));
+            if(!hasRig && !gunner && !nativeMelee) continue;
+            if(!fixedDroid && (gunner || nativeMelee || EngagePartyMember(enemy) || std::getenv("K1_ENGAGE_STORY")) &&
+               !PrepareStoryNpcNavigation(enemy))continue;
+            if(!nativeMelee)ConfigureNpcPoise(enemy);
             auto& npc=npcPlayback[enemy->m_objectId];npc.id=enemy->m_objectId;npc.owner=owner;npc.position=enemy->m_position;
             npc.nativeResource=body->m_pModel->m_szName;
             npc.weaponClass=weaponClass;
             npc.health=enemy->GetCurrentHitPoints(0);npc.staff=StaffNpc(enemy);npc.dual=DualNpc(enemy);npc.red=RedNpc(enemy);npc.blue=BlueNpc(enemy);
+            npc.singleStance=NpcSingleStance(enemy);
             if(std::getenv("K1_ENGAGE_ENEMY_AI_TEST") && !gunner && !std::getenv("K1_JKA_DEFAULT_PROFILE_PROBE") &&
                 !std::getenv("K1_ENGAGE_DARK_JEDI_TEST")) {
                 // The combat/navigation fixture selects the source offensive
@@ -5177,7 +6691,27 @@ void UpdateNpcPlayback() {
             }
             npc.facingYaw=std::atan2(enemy->m_orientation.y,enemy->m_orientation.x);
             npc.previousFacingYaw=npc.facingYaw;
-            npc.ranged=gunner;npc.rifle=weaponClass==CSWCAnimBase::WEAPON_CLASS_RIFLE;
+            npc.ranged=gunner;
+            npc.rifle=weaponClass==CSWCAnimBase::WEAPON_CLASS_RIFLE || weaponClass==CSWCAnimBase::WEAPON_CLASS_HEAVY_CARBINE;
+            npc.nativeGun=gunner;
+            npc.nativeMelee=nativeMelee;
+            npc.fixedDroid=fixedDroid;
+            if(gunner) {
+                const auto& tuning=NamedTuning(enemy);
+                npc.gunCapacity=tuning.ammo;
+                npc.gunRegenTick=tuning.ammoTick;
+                const auto ammo=RestorePartyAmmo(enemy,npc.gunCapacity,now);
+                npc.gunAmmo=ammo.rounds;
+                npc.gunRegenAt=ammo.regenAt;
+                npc.nextAttack=ammo.nextShot;
+                npc.gunRecovering=ammo.recovering;
+            }
+            if(npc.nativeGun && std::getenv("K1_ENGAGE_NPC_SPACING_TEST")) {
+                if(const char* ammo=std::getenv("K1_ENGAGE_NPC_AMMO_FIXTURE")) {
+                    npc.gunAmmo=std::max(0,std::min(npc.gunCapacity,std::atoi(ammo)));
+                    if(npc.gunAmmo<npc.gunCapacity) npc.gunRegenAt=now+poiseQuietUs;
+                }
+            }
             // Finish the old physical action's movement handoff once. Future
             // movement belongs to this actor's persistent combat intent.
             if(auto* move=enemy->GetNodeById(AIACTION_MOVE_TO_POINT)) {
@@ -5186,7 +6720,18 @@ void UpdateNpcPlayback() {
                 enemy->m_pPathfindInfo->ResetAtEndOfPath();
             }
             CompleteReleasedUtilityRound(enemy);
-            if(!SwapNpcRig(npc,true)) {SwapNpcRig(npc,false);npcPlayback.erase(enemy->m_objectId);continue;}
+            if (!SwapNpcRig(npc, true)) {
+                const bool restored = SwapNpcRig(npc, false);
+                if (!restored || (!EngagePartyMember(enemy) && !SandboxSelkath(enemy)) || !NativeNpcMeleeEquipped(enemy)) {
+                    npcPlayback.erase(enemy->m_objectId);
+                    continue;
+                }
+                npc.nativeMelee = true;
+                if (!SwapNpcRig(npc, true)) {
+                    npcPlayback.erase(enemy->m_objectId);
+                    continue;
+                }
+            }
             found=npcPlayback.find(enemy->m_objectId);
             // The scripted poise contact fixture holds attacks, including the
             // first update after native stun releases/recreates this controller.
@@ -5194,7 +6739,19 @@ void UpdateNpcPlayback() {
                 std::getenv("K1_ENGAGE_PARRY_TEST")) found->second.nextAttack=now+60000000;
         }
         auto& npc=found->second;
+        npc.allowMeleeWalk=target!=controllerPlayer || EngageWalkRequested() || state.Guarding() ||
+            (K1ModernExploring() && K1ModernWalkHeld());
+        if(npc.nativeMelee) {
+            UpdateNativeMeleeNpc(npc,enemy,target,now);
+            continue;
+        }
         if(npc.target!=target->m_objectId) {
+            npc.gunMeleeRetryAt=0;
+            npc.gunRetreating=false;
+            npc.gunReleaseAt=0;
+            npc.gunCharging=npc.gunFollowup=false;
+            npc.gunEffects.reset();
+            npc.gunPoseEnd=0;
             ClearClashEpisode(npc.id);
             if(npc.target!=OBJECT_INVALID){npc.attacking=npc.parrying=false;npc.chainSwings=0;npc.bladeValid=false;++npc.serial;npc.pose.blendPending=true;}
             npc.target=target->m_objectId;
@@ -5214,6 +6771,7 @@ void UpdateNpcPlayback() {
         const bool attackFinished=npc.attacking && (!npc.overlay || !npc.body->GetAnimation(const_cast<char*>(npc.overlay),&time,&length) || time>=length-.015f);
         const Vector offset=target->m_position-enemy->m_position;
         const float distance=std::sqrt(offset.x*offset.x+offset.y*offset.y);
+        if(!npc.fixedDroid && TryNpcMeleeFallback(npc,enemy,distance,detected,now)) continue;
         const float attackRange=npc.ranged?enemy->MaxAttackRange(target->m_objectId,0,0):K1EngageEnemyMeleeRange(enemy);
         const bool closeGuard=!npc.ranged && detected && enemy->m_bCommandable &&
             (enemy->m_nAIState & 0x84)==0x84 &&
@@ -5272,12 +6830,66 @@ void UpdateNpcPlayback() {
             enemy->SetOrientation(facing);owner->SetOrientation(shown);
             owner->SetDesiredWalkOrientation(shown);owner->SetDesiredStationaryOrientation(shown);
         }
-        if(npc.ranged) MoveNpcWithJka(npc,enemy,dt,now);
+        if(npc.ranged) {
+            MoveNpcWithJka(npc,enemy,dt,now);
+            if(npc.gunRetreatAt && magnitude(enemy->m_position-npc.position)>.005f &&
+               npc.decision && !strcmp(npc.decision,"gunner_make_space")) {
+                if(std::getenv("K1_ENGAGE_ENEMY_AI_TEST"))
+                    fprintf(stderr,"K1_NPC_GUN_RETREAT actor=%llu latency_us=%lld\n",npc.id,now-npc.gunRetreatAt);
+                npc.gunRetreatAt=0;
+            }
+        }
         bool attackStarted=false;
+        Vector meleeImpact;
+        unsigned long long meleeBlocker=OBJECT_INVALID;
+        const Vector chestHeight(0,0,1.0f);
+        const bool targetClear=npc.ranged?K1EngageEnemyHasClearShot(enemy,target):
+            area->ClearLineOfSight(enemy->m_position+chestHeight,target->m_position+chestHeight,
+                &meleeImpact,&meleeBlocker,enemy->m_objectId,target->m_objectId,0,0);
         const bool canAttack=npc.visible && enemy->m_bCommandable && !reaction && !npc.parrying && ParryAttackReady(npc.id,now) && distance<=attackRange && !NativeUtilityQueued(enemy) &&
             (enemy->m_nAIState & 0x84)==0x84 &&
-            K1EngageEnemyHasClearShot(enemy,target) &&
+            targetClear &&
             (distance<.01f || dot(enemy->m_orientation,offset/distance)>.5f);
+        if(npc.nativeGun) {
+            const bool moving=magnitude(npc.groundVelocity)>.05f;
+            const Vector facing=enemy->m_orientation;
+            const bool walking=NpcWalking(npc);
+            const bool backward=moving && dot(npc.groundVelocity,facing)<-.05f;
+            owner->m_animationSpeed=moving?(backward?-1.f:1.f)*
+                magnitude(npc.groundVelocity)/std::max(.1f,NativeMoveSpeed(enemy,walking)):1.f;
+            const int gait=moving?(walking?SERVER_ANIMATION_WALK:SERVER_ANIMATION_RUN):SERVER_ANIMATION_READY;
+            auto name=owner->GetAnimationBase()->GetAnimationName(gait);
+            if((FixedCompanionStances(enemy) || EngagePartyMember(enemy) || SandboxSelkath(enemy)) &&
+               !FindAnimation(npc.body->m_pModel,const_cast<char*>(name.CStr()))) {
+                if(moving) name=CExoString(walking?"walk":"run");
+                else {
+                    char ready[8];
+                    snprintf(ready,sizeof(ready),"g%dr1",npc.weaponClass);
+                    name=CExoString(ready);
+                }
+            }
+            auto* clip=const_cast<char*>(name.CStr());
+            if(!name.IsEmpty()) {
+                auto* run=npc.body->GetAnimation(clip,nullptr,nullptr);
+                if(npc.gunGait!=gait || !run) {
+                    if(!npc.gunGaitClip.empty() && npc.gunGaitClip!=clip)
+                        npc.body->PlayAnimation(const_cast<char*>(npc.gunGaitClip.c_str()),1.f,AnimRun::kAnimRemove,0.f);
+                    if(npc.body->PlayAnimation(clip,owner->m_animationSpeed,AnimRun::kAnimNoBlendIn,0.f)) {
+                        npc.gunGait=gait;
+                        npc.gunGaitClip=clip;
+                        run=npc.body->GetAnimation(clip,nullptr,nullptr);
+                    }
+                }
+                if(run) run->m_fSpeed=owner->m_animationSpeed;
+            }
+            // Finish closing before spending ammo. A retreat can still use
+            // its walking accuracy when a clean shot presents itself.
+            const bool closing=moving && npc.hasMove && !walking && !npc.gunRetreating;
+            UpdateNpcGun(npc,enemy,target,canAttack && !closing,now);
+            npc.position=enemy->m_position;
+            npc.updated=now;
+            continue;
+        }
         const bool chain=canAttack && !npc.ranged && npc.attacking && npc.chainSwings<NpcChainLimit(npc) &&
             time>=NpcHitEnd(npc)+chainFollowThrough && NpcChainAccepted(npc);
         if(attackFinished && !chain) {
@@ -5319,7 +6931,8 @@ void UpdateNpcPlayback() {
         }
         if(!npc.ranged) {
             const bool wasWalking=npc.meleeAttackWalk;
-            if(npc.attacking) npc.meleeAttackWalk=true;
+            if(!npc.allowMeleeWalk) npc.meleeAttackWalk=false;
+            else if(npc.attacking) npc.meleeAttackWalk=true;
             else if(distance>attackRange+enemy->m_pPathfindInfo->m_fCrePersonalSpace+meleeWalkExtraDistance) npc.meleeAttackWalk=false;
             if(wasWalking!=npc.meleeAttackWalk) {
                 npc.nextSteer=now;
@@ -5448,8 +7061,89 @@ void AlignNpcGuardHead(Gob* body) {
     head->m_vLocalPosition=Rotate(Inverse(normalize(parentQ)),target-parentPosition)/scale;
     SetWorldOrientation(head,orientation);
 }
+void PitchMalakSwing(Gob* body,float facingYaw) {
+    auto* chest=body->GetPart(const_cast<char*>("torsoUpr_g"));
+    if(!chest)return;
+    Vector position;Quaternion orientation;
+    chest->GetWorld(position,orientation);
+    const Vector right(std::sin(facingYaw),-std::cos(facingYaw),0.f);
+    constexpr float downwardPitch=10.f*3.1415926536f/180.f;
+    SetWorldOrientation(chest,normalize(Quaternion(right,-downwardPitch)*orientation));
+}
 bool PoseNpcBody(Gob* body,float delta) {
     auto* npc=NpcOwnsBody(body)?FindNpcBody(body):nullptr;
+    if(!npc && body && body->m_nExternalDataType==CGameObject::OBJECT_TYPE_CREATURE && body->m_pExternalData) {
+        auto* owner=static_cast<CSWCCreature*>(body->m_pExternalData);
+        auto* enemy=owner->GetServerCreature();
+        const auto found=enemy?npcPlayback.find(enemy->m_objectId):npcPlayback.end();
+        if(found!=npcPlayback.end() && found->second.nativeGun && found->second.requested && found->second.body==body) {
+            auto& gun=found->second;
+            const auto now=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime();
+            if(std::getenv("K1_ENGAGE_ENEMY_AI_TEST") && magnitude(gun.groundVelocity)>.05f &&
+               !gun.gunGaitClip.empty()) {
+                static long long next=0;
+                if(now>=next) {
+                    float time=0.f;
+                    auto* run=body->GetAnimation(const_cast<char*>(gun.gunGaitClip.c_str()),&time,nullptr);
+                    auto* shin=body->GetPart(const_cast<char*>("lshin_g"));
+                    fprintf(stderr,"K1_NPC_GUN_GAIT actor=%llu clip=%s phase=%.4f speed=%.3f knee=%.4f\n",
+                            gun.id,gun.gunGaitClip.c_str(),time,run?run->m_fSpeed:0.f,shin?shin->m_qLocalOrientation.w:0.f);
+                    next=now+75000;
+                }
+            }
+            if(now>=gun.gunPoseEnd || !gun.gunPoseSampler || gun.gunPoseClip.empty()) return false;
+            auto* sample=gun.gunPoseSampler->GetModel(CSWCAnimBase::ANIM_MODEL_BODY);
+            if(!sample || !body->m_pPart) return false;
+            auto* clip=const_cast<char*>(gun.gunPoseClip.c_str());
+            auto* native=FindAnimation(sample->m_pModel,clip);
+            if(!native) return false;
+            const float progress=std::max(0.f,std::min(1.f,float(now-gun.gunPoseStart)/float(gun.gunPoseEnd-gun.gunPoseStart)));
+            sample->Reset();
+            const float cue=std::min(native->m_fLength,gun.gunPoseFireTime);
+            float sampleTime=cue;
+            if(now<gun.gunPoseDischarge) {
+                sampleTime=cue*float(now-gun.gunPoseStart)/
+                    float(std::max(1LL,gun.gunPoseDischarge-gun.gunPoseStart));
+            } else {
+                sampleTime=cue+(native->m_fLength-cue)*float(now-gun.gunPoseDischarge)/
+                    float(std::max(1LL,gun.gunPoseEnd-gun.gunPoseDischarge));
+            }
+            sample->SetAnimationTime(clip,sampleTime);
+            sample->m_nLastAnimateTick=-1;
+            sample->Animate(.000001f);
+            const float weight=std::min({1.f,progress*10.f,(1.f-progress)*8.f});
+            const bool hk47=IsHk47Body(body);
+            auto* torso=body->GetPart(const_cast<char*>(hk47?"InnerTorso":"torso_g"));
+            auto* pelvis=body->GetPart(const_cast<char*>(hk47?"Pelvis":"pelvis_g"));
+            auto* left=body->GetPart(const_cast<char*>(hk47?"L_thigh":"lthigh_g"));
+            auto* right=body->GetPart(const_cast<char*>(hk47?"R_thigh":"rthigh_g"));
+            if(!pelvis || !left || !right) return false;
+            auto blend=[&](auto&& self,Part* part)->void {
+                if(part->m_pNode->m_pTree!=body->m_pModel) return;
+                if(!YellowRunBasePart(part,pelvis,left,right)) {
+                    if(auto* source=sample->GetPart(part->m_pNode->TranslateNodeName())) {
+                        if(part==torso) {
+                            Vector unused;Quaternion nativeQ,current;
+                            ModelFrame(sample,source,unused,nativeQ);
+                            part->GetWorld(unused,current);
+                            SetWorldOrientation(part,Interpolate(current,body->m_qOrientation*nativeQ,weight));
+                        } else {
+                            part->m_qLocalOrientation=Interpolate(part->m_qLocalOrientation,source->m_qLocalOrientation,weight);
+                            part->m_vLocalPosition=part->m_vLocalPosition*(1.f-weight)+source->m_vLocalPosition*weight;
+                        }
+                    }
+                }
+                for(int i=0;i<part->m_nChildren;++i) self(self,part->m_paChildren[i]);
+            };
+            blend(blend,body->m_pPart);
+            if(std::getenv("K1_ENGAGE_ENEMY_AI_TEST") && gun.pose.swingSoundSerial!=gun.serial) {
+                fprintf(stderr,"K1_NPC_GUN_POSE actor=%llu clip=%s moving=%d walk=%d cue=%.3f\n",
+                        gun.id,clip,magnitude(gun.groundVelocity)>.05f,NpcWalking(gun),cue);
+                gun.pose.swingSoundSerial=gun.serial;
+            }
+            return true;
+        }
+    }
     if(!npc) return false;
     const bool spinChain=NpcSpinChain(*npc);
     const bool nativeGait=!spinChain && !npc->ranged &&
@@ -5471,9 +7165,14 @@ bool PoseNpcBody(Gob* body,float delta) {
         pose.part->m_vLocalPosition=pose.position;pose.part->m_qLocalOrientation=pose.orientation;
     }
     else if(!spinChain)TurnSpine(body,npc->legsYaw,overlay?reference:nullptr,time);
+    if(overlay && npc->attacking && npc->red && !npc->malakGuard.empty())
+        PitchMalakSwing(body,npc->facingYaw);
     if(overlay && npc->attacking && !npc->ranged && !npc->staff && !npc->dual && !npc->red && !npc->blue && !guarding) CalibrateCut(body,npc->direction,time,npc->overlay[0]=='y',npc->walking,npc->backLeft);
     if(!nativeGait && !overlay && npc->base && (!strcmp(npc->base,"j_run") || !strcmp(npc->base,"j_backrun")))
         RefineRunPose(body,!strcmp(npc->base,"j_backrun"),delta,npc->pose);
+    const bool malakReady=guarding && !blockReference && !npc->malakGuard.empty() && npc->base &&
+        (!strcmp(npc->base,"j_guard") || (overlay && !strcmp(npc->overlay,"y_guard"))) &&
+        ApplyStaffGuard(body,overlay,npc->malakGuard);
     if(npc->staff && guarding && !blockReference) ApplyStaffGuard(body,npc->base && strstr(npc->base,"walk"),npc->staffGuard);
     if(npc->staff && !overlay && !guarding && !npc->attacking && npc->base &&
        (strstr(npc->base,"walk") || strstr(npc->base,"run"))) ClearStaffStrafe(body,npc->legsYaw);
@@ -5482,7 +7181,7 @@ bool PoseNpcBody(Gob* body,float delta) {
     const bool lateDualBaseline=npc->dual && std::getenv("K1_DUAL_LATE_GRIP_BASELINE");
     bool authoredHead=false;
     auto blendNpc=[&] {
-        if(guarding && !npc->attacking && !blockReference && !npc->ranged && npc->base &&
+        if(guarding && !malakReady && !npc->attacking && !blockReference && !npc->ranged && npc->base &&
            (strstr(npc->base,"walk") || !strcmp(npc->base,"j_guard") || !strcmp(npc->base,"j_idle"))) {
             const bool walking=strstr(npc->base,"walk")!=nullptr;
             for(const auto& edit:authoredNpcGuardPoses) {
@@ -5497,7 +7196,7 @@ bool PoseNpcBody(Gob* body,float delta) {
             if(authoredHead)AlignNpcGuardHead(body);
         }
         PrepareGuardBlend(npc->pose,guarding,!npc->attacking && !blockReference && !npc->ranged);
-        SmoothBody(body,delta,(npc->attacking || guarding || blockReference) && !npc->ranged && !npc->dual,nativeIdle,npc->pose);
+        SmoothBody(body,delta,!malakReady && (npc->attacking || guarding || blockReference) && !npc->ranged && !npc->dual,nativeIdle || malakReady,npc->pose);
     };
     if(lateDualBaseline)blendNpc();
     if(npc->dual && guarding && !blockReference)ApplyStaffGuard(body,npc->base && strstr(npc->base,"walk"),npc->staffGuard);
@@ -5540,76 +7239,547 @@ bool PoseNpcBody(Gob* body,float delta) {
     ApplyUtilityBlend(body,delta);
     return true;
 }
-bool NpcRangedDamage(CSWSCreature* enemy,CSWSCreature* target) {
+bool RangedBoltDamage(CSWSCreature* enemy,CSWSCreature* target,int feat,bool offhand) {
     auto* round=enemy->m_pCombatRound;
     if(!round || round->m_bRoundStarted || round->m_bSpellCastRound) return false;
     NotePoiseActivity(target,"hit"); // confirmed bolt contact, including fully absorbed damage
     const auto oldAttack=round->m_currentAttack;const int oldCount=round->m_nOnHandAttacks,oldOffhand=round->GetOffHandAttack();
-    round->m_currentAttack=0;round->m_nOnHandAttacks=1;round->SetOffHandAttack(0);
-    auto* attack=round->GetAttack(0);attack->ClearAttackData();
+    const int slot=offhand?1:0;
+    round->m_currentAttack=slot;round->m_nOnHandAttacks=1;round->SetOffHandAttack(offhand?1:0);
+    auto* attack=round->GetAttack(slot);attack->ClearAttackData();
     attack->m_targetObjectId=target->m_objectId;attack->m_bRangedAttack=1;
     attack->m_nAttackResult=1;attack->m_attack.m_bAutomaticHit=1;
-    attack->m_nWeaponAttackType=CSWSCombatRound::WEAPON_ATTACK_TYPE_ONHAND;
+    attack->m_nFeatId=feat;
+    attack->m_nWeaponAttackType=offhand?CSWSCombatRound::WEAPON_ATTACK_TYPE_OFFHAND:CSWSCombatRound::WEAPON_ATTACK_TYPE_ONHAND;
+    if(feat && enemy->m_pStats->GetFeatRemainingUses(feat))
+        enemy->ResolveRangedSpecialAttack(target,0);
     enemy->ResolveDamage(target,0,0);enemy->ResolvePostRangedDamage(target);
     const int damage=attack->GetBaseDamage();
-    attack->ResolveAttackToRangedSubAttack(0,0,1,1,0);attack->ResolveTopSubAttackToAttack();
+    attack->ResolveAttackToRangedSubAttack(slot,0,1,1,offhand?1:0);attack->ResolveTopSubAttackToAttack();
     enemy->SignalRangedDamage(target->m_objectId);attack->RemoveTopSubAttack();
     round->m_currentAttack=oldAttack;round->m_nOnHandAttacks=oldCount;round->SetOffHandAttack(oldOffhand);
-    fprintf(stderr,"K1_NPC_RANGED_DAMAGE actor=%llu target=%llu damage=%d roll=none\n",enemy->m_objectId,target->m_objectId,damage);
+    fprintf(stderr,"K1_%s_RANGED_DAMAGE actor=%llu target=%llu damage=%d roll=none\n",
+            K1EngageOwnsPlayer(enemy->m_objectId)?"PLAYER":"NPC",enemy->m_objectId,target->m_objectId,damage);
     return true;
 }
-void FireNpcGun(NpcPlayback& npc,CSWSCreature* target) {
+bool FireNpcGun(NpcPlayback& npc,CSWSCreature* target,bool offhand) {
     auto* enemy=g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(npc.id);
     npc.hit=true;
     if(!K1EngageEnemyHasClearShot(enemy,target)) {
-        fprintf(stderr,"K1_NPC_SHOT_CANCEL actor=%llu reason=blocked_lane\n",npc.id);return;
+        return false;
     }
-    Gob* weapon=npc.owner->GetModel(CSWCAnimBase::ANIM_MODEL_RIGHT_ITEM_BODY,1);
-    Part* muzzle=weapon?weapon->GetPart(const_cast<char*>("bullethook")):nullptr;
-    if(!muzzle) {fprintf(stderr,"K1_NPC_SHOT_FAIL actor=%llu reason=missing_muzzle\n",npc.id);return;}
-    Vector start;Quaternion orientation;muzzle->GetWorld(start,orientation);
+    auto* item=offhand?RangedWeapon(npc.owner,true):NativeNpcRightItem(enemy);
+    if(!item || (offhand && item->m_objectId!=npc.gunLeft)) return false;
+    Gob* weapon=npc.owner->GetModel(offhand?CSWCAnimBase::ANIM_MODEL_LEFT_ITEM_BODY:CSWCAnimBase::ANIM_MODEL_RIGHT_ITEM_BODY,1);
+    Part* muzzle=npc.body?npc.body->GetPart(const_cast<char*>(offhand?"lbullet":"rbullet")):nullptr;
+    if(!muzzle && weapon) muzzle=weapon->GetPart(const_cast<char*>("bullethook"));
+    Vector start=enemy->m_position+Vector(0,0,npc.owner->GetHeadHeightOffset()*.8f);
+    Quaternion orientation;
+    if(muzzle) muzzle->GetWorld(start,orientation);
     Vector aim=target->m_position+Vector(0,0,1.f);
-    auto* player=Actor();Gob* body=player?player->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1):nullptr;
+    auto* victim=target->GetClientCreature();
+    Gob* body=victim?victim->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1):nullptr;
     if(body) if(auto* impact=body->GetPart(const_cast<char*>("Impact"))) impact->GetWorld(aim,orientation);
-    Vector direction=normalize(aim-start);
-    // Pistol uses BRYAR_PISTOL_VEL; ordinary SP rifle NPCs use the normal
-    // BLASTER_NPC_VEL_CUT. Damage is always the equipped KotOR weapon's.
-    const float speed=(npc.rifle?2300.f*.5f:1800.f)*K1GroundMove::UnitScale;
-    Vector end=start+direction*(8192.f*K1GroundMove::UnitScale),wall;
+    const auto& mode=rangedModes[npc.gunMode];
+    const Vector forward=normalize(aim-start);
+    const Vector right=normalize(cross(forward,Vector(0,0,1)));
+    float deviation=0;
+    const float spread=RangedSpread(magnitude(npc.groundVelocity)>.05f,NpcWalking(npc),mode.feat,DexterityModifier(enemy));
+    const Vector direction=RangedAim(forward,right,cross(right,forward),spread,deviation);
+    constexpr float speed=40.f;
+    Vector end=start+direction*std::max(1.f,item->GetBaseItem()->m_fMaxRange),wall;
     unsigned long long blocker=OBJECT_INVALID;
     auto* area=static_cast<CSWSArea*>(enemy->GetArea());
     if(!area->ClearLineOfSight(start,end,&wall,&blocker,enemy->m_objectId,OBJECT_INVALID,1,0)) end=wall;
     const auto now=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime();
-    auto* item=static_cast<CSWSItem*>(enemy->m_pInventory->GetItemInSlot(CSWInventory::SLOT_RIGHTWEAPON));
-    if(!item) return;
-    npcBolts.push_back({enemy->m_objectId,item->m_objectId,area->m_objectId,start,direction*speed,now,
-        now+static_cast<long long>(magnitude(end-start)/speed*1000000)});
+    const int feat=KnownRangedFeat(enemy,mode);
+    combatBolts.push_back({enemy->m_objectId,item->m_objectId,area->m_objectId,start,direction*speed,now,
+        now+static_cast<long long>(magnitude(end-start)/speed*1000000),feat,offhand});
     // Fixed-point native bolt visual: authority below advances a straight
     // projectile and tests actual contact, rather than homing or rolling to hit.
     enemy->BroadcastSafeProjectile(enemy->m_objectId,OBJECT_INVALID,start,end,
-        static_cast<unsigned int>(magnitude(end-start)/speed*1000),4,0,item->GetBaseItem()->m_nAmmunitionType,0,0);
-    fprintf(stderr,"K1_NPC_SHOT actor=%llu serial=%d rifle=%d speed=%g\n",npc.id,npc.serial,npc.rifle,speed);
+        static_cast<unsigned int>(magnitude(end-start)/speed*1000),4,offhand?1:0,item->GetBaseItem()->m_nAmmunitionType,mode.feat==FEAT_POWER_BLAST,0);
+    npc.gunAmmo-=npc.gunCost;
+    npc.gunRegenAt=now+poiseQuietUs;
+    if(std::getenv("K1_ENGAGE_ENEMY_AI_TEST"))
+        fprintf(stderr,"K1_NPC_SHOT actor=%llu serial=%d feat=%d cost=%d ammo=%d hand=%d spread=%.3f deviation=%.3f time=%lld\n",
+                npc.id,npc.serial,feat,npc.gunCost,npc.gunAmmo,offhand,spread,deviation,now);
+    return true;
 }
-void TraceNpcBolts(CAurScene* scene) {
-    if(npcBolts.empty()) return;
+void UpdateNpcGun(NpcPlayback& npc,CSWSCreature* enemy,CSWSCreature* target,bool canAttack,long long now) {
+    if(npc.gunReleaseAt) {
+        if(npc.gunAmmo<npc.gunCapacity)npc.gunRegenAt=now+poiseQuietUs;
+        if(npc.gunCharging && npc.gunEffects) {
+            const auto remaining=std::max(0LL,npc.gunReleaseAt-now);
+            for(auto& visual:npc.gunEffects->models)
+                if(visual.m_pObject) static_cast<Gob*>(visual.m_pObject)->SetAnimationTime(
+                    const_cast<char*>("impact"),.75f*(1.f-float(remaining)/900000.f));
+            if(npc.gunEffects->sound) npc.gunEffects->sound->SetPosition(enemy->m_position,1.f);
+        }
+        if(now<npc.gunReleaseAt) return;
+        const bool left=npc.gunLeft!=OBJECT_INVALID && !npc.gunFollowup;
+        const auto& mode=rangedModes[npc.gunMode];
+        npc.gunReleaseAt=0;
+        npc.gunCharging=false;
+        npc.gunEffects.reset();
+        if(canAttack && FireNpcGun(npc,target,left) && left) {
+            npc.gunFollowup=true;
+            npc.gunReleaseAt=now+150000;
+        } else {
+            npc.gunFollowup=false;
+            npc.nextAttack=now+(mode.interval?mode.interval:1);
+        }
+        return;
+    }
+    auto* left=npc.weaponClass==CSWCAnimBase::WEAPON_CLASS_DUAL_BLASTER?RangedWeapon(npc.owner,true):nullptr;
+    const int hands=left?2:1;
+    if(npc.gunAmmo<NpcMinimumVolleyAmmo(npc,enemy) && !npc.gunRecovering) {
+        npc.gunRecovering=true;
+        if(!npc.gunRegenAt) npc.gunRegenAt=now+poiseQuietUs;
+    }
+    // A gunner with a firing line is holding fire through its shot cooldown.
+    // Exhausted gunners must be able to refill before they can fire again.
+    if(canAttack && !npc.gunRecovering && npc.gunAmmo<npc.gunCapacity) {
+        npc.gunRegenAt=now+poiseQuietUs;
+    } else if(npc.gunRegenAt && now>=npc.gunRegenAt) {
+        const int points=static_cast<int>(std::min<long long>(npc.gunCapacity-npc.gunAmmo,1+(now-npc.gunRegenAt)/npc.gunRegenTick));
+        npc.gunAmmo+=points;
+        npc.gunRegenAt=npc.gunAmmo==npc.gunCapacity?0:npc.gunRegenAt+points*npc.gunRegenTick;
+        if(points && std::getenv("K1_ENGAGE_ENEMY_AI_TEST"))
+            fprintf(stderr,"K1_NPC_GUN_REGEN actor=%llu ammo=%d points=%d recovering=%d time=%lld\n",npc.id,npc.gunAmmo,points,npc.gunRecovering,now);
+    }
+    if(npc.gunRecovering) {
+        constexpr float closeReloadRadius=6.f;
+        const int threshold=NearestGunThreat(enemy,target,closeReloadRadius)?(npc.gunCapacity+1)/2:npc.gunCapacity;
+        if(npc.gunAmmo<threshold || !canAttack || now<npc.nextAttack) return;
+        npc.gunRecovering=false;
+        if(std::getenv("K1_ENGAGE_ENEMY_AI_TEST"))
+            fprintf(stderr,"K1_NPC_GUN_RECOVERED actor=%llu ammo=%d threshold=%d\n",npc.id,npc.gunAmmo,threshold);
+    }
+    if(!canAttack || now<npc.nextAttack) return;
+    const float distance=magnitude(enemy->m_position-target->m_position);
+    const int preferred=distance<=4.f?1:distance<=9.f?2:3;
+    int selected=0;
+    const auto configured = sandboxStances.find(enemy->m_objectId);
+    int forced = !FixedCompanionStances(enemy) && configured != sandboxStances.end() &&
+                 configured->second >= 4 ? configured->second - 4 : -1;
+    const int companion=CompanionBlasterPreference(enemy);
+    if (companion>=0) forced=companion;
+    if (forced >= rangedModeCount || (forced > 0 && !KnownRangedFeat(enemy,rangedModes[forced])))
+        forced=-1;
+    for(int index:{preferred,1,3,2}) {
+        if (forced >= 0 && forced < rangedModeCount) {selected=forced;break;}
+        const auto& candidate=rangedModes[index];
+        if(KnownRangedFeat(enemy,candidate) && npc.gunAmmo>=hands*RangedAmmoCost(enemy,candidate)) {
+            selected=index;
+            break;
+        }
+    }
+    const auto& mode=rangedModes[selected];
+    npc.gunCost=RangedAmmoCost(enemy,mode);
+    if(npc.gunAmmo<hands*npc.gunCost) return;
+    ++npc.serial;
+    npc.gunMode=selected;
+    npc.gunLeft=left?left->m_objectId:OBJECT_INVALID;
+    npc.gunCharging=mode.feat==FEAT_POWER_BLAST;
+    npc.gunReleaseAt=now+(npc.gunCharging?900000:mode.feat==FEAT_SNIPER_SHOT?100000:mode.feat==FEAT_RAPID_SHOT?65000:130000);
+    const int shotFeat=left && mode.feat==FEAT_SNIPER_SHOT?0:mode.feat;
+    const int animation=npc.owner->UpdateRangedAttackData(shotFeat,npc.weaponClass);
+    const auto clip=RangedAttackClip(npc.owner,npc.body,animation,npc.weaponClass,shotFeat);
+    if(!npc.gunPoseSampler) {
+        auto sample=std::make_shared<CSWCAnimBase>();
+        if(sample->LoadModel(CResRef(npc.nativeResource.c_str()),CSWCAnimBase::ANIM_MODEL_BODY))
+            npc.gunPoseSampler=sample;
+    }
+    if(npc.gunPoseSampler) {
+        auto* sample=npc.gunPoseSampler->GetModel(CSWCAnimBase::ANIM_MODEL_BODY);
+        if(sample && clip.CStr()!=npc.gunPoseClip) {
+            sample->PlayAnimation(nullptr,1.f,0,0.f);
+            sample->EnableForceAnimations();
+            if(sample->PlayAnimation(const_cast<char*>(clip.CStr()),0.f,AnimRun::kAnimNoBlendIn,0.f))
+                npc.gunPoseClip=clip.CStr();
+        }
+        npc.gunPoseStart=now;
+        npc.gunPoseEnd=npc.gunReleaseAt+(left?240000:140000);
+        npc.gunPoseDischarge=npc.gunReleaseAt;
+        npc.gunPoseFireTime=enemy->GetWeaponDischargeTime(animation,0)*.001f;
+        if(npc.gunPoseFireTime<=0.f)
+            if(auto* native=FindAnimation(npc.body->m_pModel,const_cast<char*>(clip.CStr())))
+                npc.gunPoseFireTime=native->m_fLength*mode.releaseFraction;
+    }
+    if(npc.gunCharging || mode.feat==FEAT_SNIPER_SHOT) {
+        npc.gunEffects=std::make_shared<NpcPlayback::GunEffects>();
+        const int row=npc.gunCharging?VFX_COM_POWER_BLAST_IMPROVED:VFX_COM_SNIPER_SHOT;
+        CExoString visual;
+        g_pRules->m_p2DArrays->m_pVisualEffect->GetCExoStringEntry(CExoString(row),CExoString("Imp_Impact_Node"),&visual);
+        for(int hand=0;!visual.IsEmpty() && hand<hands;++hand) {
+            auto* weapon=npc.owner->GetModel(hand?CSWCAnimBase::ANIM_MODEL_LEFT_ITEM_BODY:CSWCAnimBase::ANIM_MODEL_RIGHT_ITEM_BODY,1);
+            if(!weapon || !weapon->GetPart(const_cast<char*>("bullethook"))) continue;
+            auto* effect=static_cast<Gob*>(NewCAurObject(visual.CStr(),const_cast<char*>("specialattack"),nullptr,nullptr));
+            if(!effect) continue;
+            effect->AttachToObject(weapon,const_cast<char*>("bullethook"),0);
+            effect->PlayAnimation(const_cast<char*>("impact"),0.f,AnimRun::kAnimNoBlendIn,npc.gunCharging?0.f:.10f);
+            npc.gunEffects->models[hand]=effect;
+        }
+    }
+    if(npc.gunCharging && g_pExoSound) {
+        npc.gunEffects->sound=std::make_unique<CExoSoundSource>(CResRef("v_fnf_pwrblast"));
+        npc.gunEffects->sound->Set3D(1);
+        npc.gunEffects->sound->SetPriorityGroup(PRIORITY_GROUP_COMBAT);
+        npc.gunEffects->sound->SetPosition(enemy->m_position,1.f);
+        npc.gunEffects->sound->Play();
+    }
+    if(std::getenv("K1_ENGAGE_ENEMY_AI_TEST"))
+        fprintf(stderr,"K1_NPC_GUN_START actor=%llu feat=%d time=%lld discharge=%lld ammo=%d distance=%.3f\n",
+                npc.id,mode.feat,now,npc.gunReleaseAt,npc.gunAmmo,distance);
+}
+void SetRangedVisual(CSWCCreature* actor,int feat) {
+    if(playerRanged.visualFeat==feat) return;
+    ClearRangedVisuals();
+    if(!feat) return;
+    const int row=feat==FEAT_SNIPER_SHOT?VFX_COM_SNIPER_SHOT:VFX_COM_POWER_BLAST_IMPROVED;
+    CExoString visual;
+    g_pRules->m_p2DArrays->m_pVisualEffect->GetCExoStringEntry(
+        CExoString(row),CExoString("Imp_Impact_Node"),&visual);
+    if(visual.IsEmpty()) return;
+    playerRanged.visualFeat=feat;
+    for(int hand=0;hand<2;++hand) {
+        if(hand && !RangedWeapon(actor,true)) continue;
+        auto* weapon=actor->GetModel(hand?CSWCAnimBase::ANIM_MODEL_LEFT_ITEM_BODY:CSWCAnimBase::ANIM_MODEL_RIGHT_ITEM_BODY,1);
+        if(!weapon || !weapon->GetPart(const_cast<char*>("bullethook"))) continue;
+        auto* effect=static_cast<Gob*>(NewCAurObject(visual.CStr(),const_cast<char*>("specialattack"),nullptr,nullptr));
+        if(!effect) continue;
+        effect->AttachToObject(weapon,const_cast<char*>("bullethook"),0);
+        // Both native impact curves turn emission off at the end.
+        effect->PlayAnimation(const_cast<char*>("impact"),0.f,AnimRun::kAnimNoBlendIn,
+                              feat==FEAT_SNIPER_SHOT?.10f:0.f);
+        rangedVisuals[hand]=effect;
+    }
+    if(std::getenv("K1_ENGAGE_RANGED_TEST"))
+        fprintf(stderr,"K1_RANGED_VISUAL feat=%d model=%s right=%d left=%d time=%lld\n",feat,visual.CStr(),
+                rangedVisuals[0].m_pObject!=nullptr,rangedVisuals[1].m_pObject!=nullptr,
+                g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime());
+}
+void UpdatePlayerRanged(CSWCCreature* actor) {
+    auto* body=actor->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1);
+    if(!body || !body->m_pModel) return;
+    auto& shot=playerRanged;
+    const auto now=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime();
+    const auto& mode=rangedModes[shot.mode];
+    if(mode.feat!=FEAT_SNIPER_SHOT) SetRangedVisual(actor,shot.charging?FEAT_POWER_BLAST:0);
+    if(shot.charging && shot.chargeReleased) {
+        const float charge=std::min(1.f,float(now-shot.started)/float(shot.chargeDuration));
+        shot.charging=shot.chargeReleased=false;
+        ClearRangedVisuals();
+        shot.nextShot=now;
+        if(charge<1.f) {
+            shot.pending=false;
+            shot.animationEnds=0;
+            if(std::getenv("K1_ENGAGE_RANGED_TEST"))
+                fprintf(stderr,"K1_RANGED_CHARGE_CANCEL time=%lld charge=%.3f\n",now,charge);
+        } else {
+            shot.releaseAt=shot.started=now;
+            shot.animationEnds=now+320000;
+            shot.clipStart=shot.raisedTime;
+            if(std::getenv("K1_ENGAGE_RANGED_TEST"))
+                fprintf(stderr,"K1_RANGED_CHARGE_RELEASE time=%lld charge=%.3f\n",now,charge);
+        }
+    }
+    if(shot.charging) {
+        const float charge=std::min(1.f,float(now-shot.started)/float(shot.chargeDuration));
+        for(auto& visual:rangedVisuals)
+            if(visual.m_pObject) static_cast<Gob*>(visual.m_pObject)->SetAnimationTime(
+                const_cast<char*>("impact"),.75f*charge);
+        if(shot.chargeSound) shot.chargeSound->SetPosition(actor->m_position,1.f);
+    }
+    if(rangedVisuals[0].m_pObject && std::getenv("K1_ENGAGE_RANGED_TEST")) {
+        static long long nextReport=0;
+        if(now>=nextReport) {
+            auto* effect=static_cast<Gob*>(rangedVisuals[0].m_pObject);
+            auto* part=effect->GetPart(const_cast<char*>(shot.visualFeat==FEAT_SNIPER_SHOT?"LazerSight":"OmenEmitter01"));
+            auto* emitter=part?part->AsPartEmitter():nullptr;
+            float time=-1.f;
+            effect->GetAnimation(const_cast<char*>("impact"),&time,nullptr);
+            fprintf(stderr,"K1_RANGED_VISUAL_SAMPLE feat=%d time=%.3f birth=%.2f\n",
+                    shot.visualFeat,time,emitter?emitter->m_fBirthRate:-1.f);
+            nextReport=now+250000;
+        }
+    }
+    if((shot.held || shot.pending) && shot.ammo<rangedCapacity) {
+        shot.regenAt=now+poiseQuietUs;
+    } else if(shot.regenAt && now>=shot.regenAt) {
+        const int points=static_cast<int>(std::min<long long>(rangedCapacity-shot.ammo,1+(now-shot.regenAt)/poiseTickUs));
+        shot.ammo+=points;
+        shot.regenAt=shot.ammo==rangedCapacity?0:shot.regenAt+points*poiseTickUs;
+        if(std::getenv("K1_ENGAGE_RANGED_TEST"))
+            fprintf(stderr,"K1_PLAYER_RANGED_REGEN time=%lld points=%d ammo=%d\n",now,points,shot.ammo);
+    }
+    const int family=actor->GetAnimationBase()->m_nWeaponClass;
+    auto* left=family==CSWCAnimBase::WEAPON_CLASS_DUAL_BLASTER?RangedWeapon(actor,true):nullptr;
+    const bool dual=left!=nullptr;
+    const int cost=RangedAmmoCost(actor->GetServerCreature(),mode);
+    const bool affordable=shot.ammo>=cost*(dual?2:1);
+    if(mode.feat==FEAT_SNIPER_SHOT)
+        SetRangedVisual(actor,affordable && !shot.pending && now>=shot.nextShot?FEAT_SNIPER_SHOT:0);
+    if(!affordable) {
+        shot.requested=false;
+        return;
+    }
+    const bool automatic=mode.feat==0 || mode.feat==FEAT_RAPID_SHOT;
+    const bool repeat=automatic && shot.held && now-shot.pressedAt>=150000;
+    if(shot.pending || now<shot.nextShot || (!shot.requested && !repeat)) return;
+    // Keep the native sniper ready pose. Its dual clip lacks a paired
+    // discharge, so use the two-pistol attack clip for the volley recoil.
+    const int shotFeat=dual && mode.feat==FEAT_SNIPER_SHOT?0:mode.feat;
+    const int animation=actor->UpdateRangedAttackData(shotFeat,family);
+    const auto name=RangedAttackClip(actor,body,animation,family,shotFeat);
+    auto* clip=FindAnimation(body->m_pModel,const_cast<char*>(name.CStr()));
+    if(!clip || _stricmp(clip->m_szName,name.CStr()) || clip->m_fLength<=0) {
+        shot.requested=shot.held=false;
+        fprintf(stderr,"K1_PLAYER_RANGED_MISSING_CLIP family=%d feat=%d clip=%s\n",family,mode.feat,name.CStr());
+        return;
+    }
+    float release=mode.releaseFraction;
+    auto* server=actor->GetServerCreature();
+    const int discharges=server->GetWeaponDischargeShots(animation);
+    float nativeRelease=-1.f,nativeLeft=-1.f,nativeRightAfterLeft=-1.f;
+    float firstDischarge=-1.f,secondDischarge=-1.f;
+    for(int i=0;i<discharges;++i) {
+        const float time=server->GetWeaponDischargeTime(animation,i)*.001f;
+        if(time<=.01f || time>=clip->m_fLength) continue;
+        if(firstDischarge<0.f) firstDischarge=time;
+        else if(secondDischarge<0.f) secondDischarge=time;
+        if(server->GetWeaponDischargeHand(animation,i)==1) {
+            if(nativeLeft<0.f) nativeLeft=time;
+        } else {
+            if(nativeRelease<0.f) nativeRelease=time;
+            if(nativeLeft>0.f && time>nativeLeft && nativeRightAfterLeft<0.f) nativeRightAfterLeft=time;
+        }
+    }
+    if(dual && nativeLeft>0.f) nativeRelease=nativeLeft;
+    const float nativeGap=nativeRightAfterLeft>nativeLeft && nativeLeft>0.f?nativeRightAfterLeft-nativeLeft:
+        secondDischarge>firstDischarge && firstDischarge>0.f?secondDischarge-firstDischarge:.14f;
+    shot.secondDelay=static_cast<long long>(std::max(.07f,std::min(.20f,nativeGap))*1000000.f);
+    for(int i=0;i<clip->m_events.m_count;++i) {
+        const auto& event=clip->m_events.m_pData[i];
+        if(!_stricmp(event.m_szName,"hit")) {
+            release=std::max(.08f,std::min(.92f,event.m_fTime/clip->m_fLength));
+            break;
+        }
+    }
+    shot.clipEnd=clip->m_fLength;
+    shot.clipStart=0.f;
+    if(nativeRelease>0.f && mode.feat!=FEAT_POWER_BLAST && mode.feat!=FEAT_SNIPER_SHOT) {
+        // One input emits one bolt. End the sampled recoil before the
+        // native combat-round animation starts another discharge.
+        shot.clipEnd=std::min(clip->m_fLength,nativeRelease+(dual?nativeGap:0.f)+.22f);
+        release=std::max(.08f,std::min(.92f,nativeRelease/shot.clipEnd));
+    }
+    shot.raisedTime=nativeRelease>0.f?std::min(shot.clipEnd,nativeRelease):shot.clipEnd*release;
+    // Native clips can outlast the requested rapid-fire cadence.
+    const auto duration=mode.interval?std::min<long long>(mode.interval,static_cast<long long>(shot.clipEnd*1000000.f)):0;
+    shot.clip=name.CStr();
+    shot.shotMode=shot.mode;
+    shot.shotCost=cost;
+    shot.leftWeapon=left?left->m_objectId:OBJECT_INVALID;
+    shot.secondBolt=false;
+    shot.started=now;
+    shot.animationEnds=now+duration;
+    shot.releaseAt=now+static_cast<long long>(release*duration);
+    shot.nextShot=now+mode.interval;
+    shot.requested=false;
+    shot.pending=true;
+    if(mode.feat==FEAT_SNIPER_SHOT) {
+        shot.releaseAt=now;
+        shot.clipStart=shot.raisedTime;
+        if(dual) {
+            shot.clipEnd=std::min(clip->m_fLength,shot.clipStart+nativeGap+.14f);
+            shot.animationEnds=now+shot.secondDelay+140000;
+        } else shot.animationEnds=now+320000;
+    } else if(mode.feat==FEAT_POWER_BLAST) {
+        shot.charging=true;
+        shot.started=shot.pressedAt;
+        shot.chargeDuration=std::max(800000LL,static_cast<long long>(shot.raisedTime*1000000.f));
+        SetRangedVisual(actor,FEAT_POWER_BLAST);
+        shot.chargeSound=std::make_unique<CExoSoundSource>(CResRef("v_fnf_pwrblast"));
+        shot.chargeSound->Set3D(1);
+        shot.chargeSound->SetPriorityGroup(PRIORITY_GROUP_COMBAT);
+        shot.chargeSound->SetPosition(actor->m_position,1.f);
+        const int soundMs=shot.chargeSound->Play();
+        if(std::getenv("K1_ENGAGE_RANGED_TEST"))
+            fprintf(stderr,"K1_RANGED_CHARGE_SOUND ms=%d duration=%lld\n",soundMs,shot.chargeDuration);
+    } else {
+        actor->ResolveSpecialAttackVisuals(mode.feat,family,1);
+    }
+    if(std::getenv("K1_ENGAGE_RANGED_TEST"))
+        fprintf(stderr,"K1_PLAYER_RANGED_START feat=%d clip=%s interval=%lld windup=%lld ammo=%d time=%lld charge=%d\n",
+                mode.feat,name.CStr(),mode.interval,shot.releaseAt-now,shot.ammo,now,shot.charging);
+}
+void FirePlayerRanged(CAurScene* scene) {
+    auto& shot=playerRanged;
+    if(!shot.engaged || !shot.pending || shot.charging || !K1EngageActive() || nativeActionBody || sandboxMenuOpen) return;
+    auto* actor=Actor();
+    auto* body=actor?actor->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1):nullptr;
+    if(!body || body->m_pScene!=scene) return;
+    const auto now=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime();
+    if(now<shot.releaseAt) return;
+    shot.pending=false;
+    auto* right=RangedWeapon(actor);
+    if(!right || right->m_objectId!=shot.weapon) return;
+    auto* server=actor->GetServerCreature();
+    auto* area=static_cast<CSWSArea*>(server->GetArea());
+    if(!area) return;
+    auto* left=shot.leftWeapon!=OBJECT_INVALID?RangedWeapon(actor,true):nullptr;
+    if(shot.leftWeapon!=OBJECT_INVALID && (!left || left->m_objectId!=shot.leftWeapon)) return;
+    if(shot.ammo<shot.shotCost) return;
+    const bool offhand=left && !shot.secondBolt;
+    if(offhand) {
+        shot.secondBolt=true;
+        shot.pending=true;
+        shot.releaseAt=now+shot.secondDelay;
+        shot.animationEnds=std::max(shot.animationEnds,shot.releaseAt+70000);
+    }
+    shot.ammo-=shot.shotCost;
+    const int feat=rangedModes[shot.shotMode].feat;
+    if(feat==FEAT_SNIPER_SHOT && shot.visualFeat==FEAT_SNIPER_SHOT) ClearRangedVisuals();
+    shot.regenAt=now+poiseQuietUs;
+    auto* item=offhand?left:right;
+    auto* model=actor->GetModel(offhand?CSWCAnimBase::ANIM_MODEL_LEFT_ITEM_BODY:CSWCAnimBase::ANIM_MODEL_RIGHT_ITEM_BODY,1);
+    auto* muzzle=body->GetPart(const_cast<char*>(offhand?"lbullet":"rbullet"));
+    if(!muzzle && model) muzzle=model->GetPart(const_cast<char*>("bullethook"));
+    Vector start=actor->m_position+Vector(0,0,actor->GetHeadHeightOffset()*.8f);
+    Quaternion orientation;
+    if(muzzle) muzzle->GetWorld(start,orientation);
+    const float range=std::max(1.f,item->GetBaseItem()->m_fMaxRange);
+    auto* module=g_pAppManager->m_pClientExoApp->GetModule();
+    auto* camera=module?module->m_pCamera:nullptr;
+    const Quaternion view=camera?camera->GetOrientation():EngageOrbit(nativeCameraHeadHeight);
+    const Vector forward=-view.zdir();
+    float deviation=0;
+    const Vector aimDirection=RangedAim(forward,view.xdir(),view.ydir(),shot.spread,deviation);
+    const Vector eye=camera?camera->GetPosition():start;
+    Vector aimPoint=eye+aimDirection*range;
+    CHitInfo aimHit(0,CHitInfo::kMaterialAllButTrigger,0);
+    aimHit.m_bIncludeRoomMeshes=1;
+    aimHit.m_ignoreList.Add(body);
+    Vector impact;
+    if(scene->HitCheck(eye,aimPoint,&impact,&aimHit) && dot(impact-start,aimDirection)>.3f) aimPoint=impact;
+    const Vector direction=dot(aimPoint-start,aimDirection)>.3f?normalize(aimPoint-start):aimDirection;
+    Vector end=start+direction*range,wall;
+    unsigned long long blocker=OBJECT_INVALID;
+    if(!area->ClearLineOfSight(start,end,&wall,&blocker,server->m_objectId,OBJECT_INVALID,1,0)) end=wall;
+    constexpr float speed=40.f;
+    const float duration=magnitude(end-start)/speed;
+    combatBolts.push_back({server->m_objectId,item->m_objectId,area->m_objectId,start,direction*speed,now,
+        now+static_cast<long long>(duration*1000000.f),feat,offhand});
+    server->BroadcastSafeProjectile(server->m_objectId,OBJECT_INVALID,start,end,
+        static_cast<unsigned int>(duration*1000),4,offhand?1:0,item->GetBaseItem()->m_nAmmunitionType,feat==FEAT_POWER_BLAST,0);
+    if(std::getenv("K1_ENGAGE_RANGED_TEST"))
+        fprintf(stderr,"K1_PLAYER_RANGED_FIRE feat=%d time=%lld ammo=%d moving=%d walking=%d hand=%d range=%g cost=%d cone=%.3f deviation=%.3f\n",
+                    feat,now,shot.ammo,std::fabs(movement.x)+std::fabs(movement.y)>.05f,keyShift,offhand,magnitude(end-start),
+                    shot.shotCost,shot.spread,deviation);
+}
+int JediDefenseRank(CSWSCreature* actor) {
+    auto* stats=actor->m_pStats;
+    if(stats->HasFeat(FEAT_MASTER_JEDI_DEFENSE))return 3;
+    if(stats->HasFeat(FEAT_ADVANCED_JEDI_DEFENSE))return 2;
+    return stats->HasFeat(FEAT_JEDI_DEFENSE)?1:0;
+}
+bool CanDeflectBolt(int rank,bool guarding) {return rank>=2 || (rank==1 && guarding);}
+bool PowerBlastBolt(int feat) {
+    return feat==FEAT_POWER_BLAST || feat==FEAT_IMPROVED_POWER_BLAST || feat==FEAT_MASTER_POWER_BLAST;
+}
+int BoltPoiseCost(int feat,int rank,bool guarding) {
+    const bool advancedGuard=guarding && rank>=2;
+    if(PowerBlastBolt(feat) || feat==FEAT_SNIPER_SHOT || feat==FEAT_IMPROVED_SNIPER_SHOT || feat==FEAT_MASTER_SNIPER_SHOT)
+        return advancedGuard?7:10;
+    return advancedGuard?3:5;
+}
+bool DeflectCombatBolt(CombatBolt& bolt,CSWSCreature* player,CSWSItem* weapon,CSWSArea* area,Vector impact,long long now) {
+    if(!K1EngageActive() || player!=ServerActor() || nativeActionBody || PoiseBroken(player) || NativeStatusAnimation(player))return false;
+    const auto* saber=NativeNpcRightItem(player);
+    if(!saber || !SaberType(saber->m_baseItem))return false;
+    const int rank=JediDefenseRank(player);
+    const bool guarding=state.Guarding();
+    if(!CanDeflectBolt(rank,guarding))return false;
+    const int cost=BoltPoiseCost(bolt.feat,rank,guarding);
+    const bool usesForce=rank>=2 && !guarding;
+    if(usesForce) {
+        auto& stats=*player->m_pStats;
+        if(stats.m_nCurrentForcePoints+stats.m_nTemporaryForcePoints<cost) return false;
+        const int temporary=std::min<int>(cost,stats.m_nTemporaryForcePoints);
+        stats.m_nTemporaryForcePoints-=temporary;
+        stats.m_nCurrentForcePoints-=cost-temporary;
+    }
+    const Vector forward(std::cos(aimYaw),std::sin(aimYaw),0);
+    const Vector right(forward.y,-forward.x,0);
+    const Vector incoming=-normalize(bolt.velocity);
+    const float side=dot(incoming,right);
+    // OpenJK's LS_REFLECT moves use the opposite-side parry clip.
+    const int reaction=std::fabs(side)<.2f?0:(incoming.z>=-.1f?(side>0?2:1):(side>0?4:3));
+    if(!state.attacking && !state.attackRequested)QueueBlockReaction(player,reaction);
+    if(!usesForce) SpendMeleePoise(player,bolt.owner,cost,"blaster_deflect");
+
+    const bool aimed=rank==3 && guarding;
+    auto* module=g_pAppManager->m_pClientExoApp->GetModule();
+    auto* camera=module?module->m_pCamera:nullptr;
+    const auto view=camera?camera->GetOrientation():EngageOrbit(nativeCameraHeadHeight);
+    float deviation=0;
+    const Vector randomRight=std::fabs(incoming.z)<.99f?normalize(cross(incoming,Vector(0,0,1))):right;
+    const Vector direction=aimed?-view.zdir():RangedAim(incoming,randomRight,cross(randomRight,incoming),65.f,deviation);
+    const auto* base=weapon->GetBaseItem();
+    const float speed=magnitude(bolt.velocity);
+    const Vector start=impact+direction*.04f;
+    Vector end=start+direction*std::max(1.f,base->m_fMaxRange),wall;
+    unsigned long long blocker=OBJECT_INVALID;
+    if(!area->ClearLineOfSight(start,end,&wall,&blocker,player->m_objectId,OBJECT_INVALID,1,0))end=wall;
+    const float duration=magnitude(end-start)/speed;
+    bolt.redirectedBy=player->m_objectId;
+    bolt.reflectedDamage=std::max<int>(1,g_pRules->RollDice(base->m_nNumDice,base->m_nDieToRoll));
+    bolt.position=start;bolt.velocity=direction*speed;bolt.updated=now;
+    bolt.expires=now+static_cast<long long>(duration*1000000.f);
+    player->BroadcastSafeProjectile(player->m_objectId,OBJECT_INVALID,start,end,
+        static_cast<unsigned int>(duration*1000),4,0,base->m_nAmmunitionType,PowerBlastBolt(bolt.feat),0);
+    fprintf(stderr,"K1_BOLT_DEFLECT rank=%d guard=%d aimed=%d cost=%d poise=%d reaction=%d\n",
+        rank,guarding,aimed,cost,meleePoise[player->m_objectId].percent,reaction);
+    return true;
+}
+void ApplyReflectedBolt(const CombatBolt& bolt,CSWSCreature* victim) {
+    auto* damage=new CGameEffect(1);
+    damage->m_subType=CSWSEffectListHandler::EFFECT_DAMAGE;
+    damage->m_durationTypeBits=CGameEffect::DURATION_TYPE_INSTANTANEOUS;
+    damage->SetCreator(bolt.redirectedBy);
+    damage->SetNumIntegers(k1WeaponDamageIndex+1);
+    damage->SetInteger(k1WeaponDamageIndex,1);
+    for(int i=0;i<15;++i)damage->SetInteger(i,-1);
+    damage->SetInteger(12,bolt.reflectedDamage); // DAMAGE_TYPE_BLASTER
+    damage->SetInteger(14,bolt.reflectedDamage); // Total damage for the native effect.
+    damage->SetInteger(19,1);damage->SetInteger(20,1);
+    NotePoiseActivity(victim,"reflected_bolt");
+    victim->ApplyEffect(damage,0,1);
+}
+void TraceCombatBolts(CAurScene* scene) {
+    if(combatBolts.empty()) return;
     auto* server=g_pAppManager->m_pServerExoApp;
     auto* module=g_pAppManager->m_pClientExoApp->GetModule();
     if(!module || !module->m_pArea || module->m_pArea->m_pScene!=scene) return;
     const auto now=server->GetWorldTimer()->GetSnapshotTime();
-    for(auto it=npcBolts.begin();it!=npcBolts.end();) {
-        auto* enemy=server->GetCreatureByGameObjectID(it->owner);
-        if(!enemy || !enemy->GetArea() || static_cast<CSWSArea*>(enemy->GetArea())->m_objectId!=it->area || now>it->expires) {
-            it=npcBolts.erase(it);continue;
+    for(auto it=combatBolts.begin();it!=combatBolts.end();) {
+        const bool reflected=it->redirectedBy!=OBJECT_INVALID;
+        auto* enemy=server->GetCreatureByGameObjectID(reflected?it->redirectedBy:it->owner);
+        if(!enemy || !enemy->GetArea() || static_cast<CSWSArea*>(enemy->GetArea())->m_objectId!=it->area || it->updated>=it->expires) {
+            it=combatBolts.erase(it);continue;
         }
         if(now<=it->updated) {++it;continue;}
-        Vector end=it->position+it->velocity*(float(now-it->updated)/1000000.f),wall;
+        const auto updated=std::min(now,it->expires);
+        Vector end=it->position+it->velocity*(float(updated-it->updated)/1000000.f),wall;
         auto* area=static_cast<CSWSArea*>(enemy->GetArea());unsigned long long blocker=OBJECT_INVALID;
         const bool clear=area->ClearLineOfSight(it->position,end,&wall,&blocker,enemy->m_objectId,OBJECT_INVALID,1,0)!=0;
         if(!clear) end=wall;
         CSWSCreature* victim=nullptr;float first=2;
         for(int i=0;i<area->m_aObjectsByX.m_count;++i) {
             auto* target=server->GetCreatureByGameObjectID(area->m_aObjectsByX.m_pArray[i]);
-            if(!target || target==enemy || target->GetDead()) continue;
+            if(!target || target==enemy || CombatDown(target)) continue;
             auto* client=target->GetClientCreature();
             if(!client) continue;
             std::vector<K1SaberContact::Triangle> triangles;
@@ -5624,33 +7794,41 @@ void TraceNpcBolts(CAurScene* scene) {
             }
         }
         if(victim) {
-            auto* weapon=enemy->m_pInventory->GetItemInSlot(CSWInventory::SLOT_RIGHTWEAPON);
+            if(reflected) {
+                if(enemy->GetReputation(victim->m_objectId,0)<=10)ApplyReflectedBolt(*it,victim);
+                it=combatBolts.erase(it);continue;
+            }
+            auto* weapon=enemy->m_pInventory->GetItemInSlot(it->offhand?CSWInventory::SLOT_LEFTWEAPON:CSWInventory::SLOT_RIGHTWEAPON);
             const bool hostile=enemy->GetReputation(victim->m_objectId,0)<=10;
             const bool sameWeapon=weapon && weapon->m_objectId==it->weapon;
-            const bool damaged=hostile && sameWeapon && NpcRangedDamage(enemy,victim);
-            fprintf(stderr,"K1_NPC_BOLT_IMPACT actor=%llu target=%llu hostile=%d same_weapon=%d damage=%d\n",
-                it->owner,victim->m_objectId,hostile,sameWeapon,damaged);
-            it=npcBolts.erase(it);
-        } else if(!clear) it=npcBolts.erase(it);
-        else {it->position=end;it->updated=now;++it;}
+            if(hostile && sameWeapon && DeflectCombatBolt(*it,victim,weapon,area,it->position+(end-it->position)*first,now)) {
+                ++it;continue;
+            }
+            const bool damaged=hostile && sameWeapon && RangedBoltDamage(enemy,victim,it->feat,it->offhand);
+            fprintf(stderr,"K1_%s_BOLT_IMPACT actor=%llu target=%llu hostile=%d same_weapon=%d damage=%d\n",
+                K1EngageOwnsPlayer(it->owner)?"PLAYER":"NPC",it->owner,victim->m_objectId,hostile,sameWeapon,damaged);
+            it=combatBolts.erase(it);
+        } else if(!clear || updated>=it->expires) it=combatBolts.erase(it);
+        else {it->position=end;it->updated=updated;++it;}
     }
 }
 void TraceNpcBlades(CAurScene* scene) {
     auto* controller=ServerActor();
-    if(!controller || !K1EngageEnemyAIActive(controller->m_objectId))return;
+    if(!controller || IsGamePaused())return;
+    const bool enemyAi=K1EngageEnemyAIActive(controller->m_objectId);
     for(auto& entry:npcPlayback) {
         auto& npc=entry.second;
         auto* target=g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(npc.target);
         auto* player=target?target->GetClientCreature():nullptr;
-        if(!target || target->GetDead() || !player)continue;
+        if(!target || CombatDown(target) || !player)continue;
         if(!npc.requested || !npc.body || npc.body->m_pScene!=scene || npc.revision==npc.contactRevision) continue;
         npc.contactRevision=npc.revision;
         ++npc.sceneVisits;
         float time=0,length=0;Vector base,tip;
         auto* attacker=g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(npc.id);
+        if (!enemyAi && !CompanionCombatActive(attacker)) continue;
         if(!attacker || (attacker->m_nAIState & 0x84)!=0x84) {npc.bladeValid=false;continue;}
         if(npc.ranged) {
-            if(npc.attacking && !npc.hit && npc.overlay && npc.body->GetAnimation(const_cast<char*>(npc.overlay),&time,&length)) FireNpcGun(npc,target);
             continue;
         }
         if(!npc.attacking || !npc.overlay || !npc.body->GetAnimation(const_cast<char*>(npc.overlay),&time,&length)) {npc.bladeValid=false;continue;}
@@ -5757,7 +7935,7 @@ bool ContactActorsValid(const MeleeContact& contact) {
     }
     const auto owned=npcPlayback.find(contact.attacker);
     if(owned!=npcPlayback.end() && owned->second.target!=contact.target)return false;
-    return attacker && target && !attacker->GetDead() && !target->GetDead() && attacker->GetArea()==target->GetArea() &&
+    return attacker && target && !CombatDown(attacker) && !CombatDown(target) && attacker->GetArea()==target->GetArea() &&
         (K1EngageOwnsPlayer(contact.attacker) || K1EngageOwnsEnemy(contact.attacker));
 }
 bool ContactCanDeflect(const MeleeContact& contact,long long now) {
@@ -5775,11 +7953,13 @@ bool ContactCanDeflect(const MeleeContact& contact,long long now) {
 void ResolveMeleeContacts(const std::vector<MeleeContact>& contacts,long long sampleTime) {
     auto* server=g_pAppManager->m_pServerExoApp;
     if(!server) return;
-    if(state.mode==K1EngageState::Mode::Exploration)return;
     if(IsGamePaused()) return;
     const auto now=sampleTime>=0?sampleTime:server->GetWorldTimer()->GetSnapshotTime();
     std::vector<MeleeContact> accepted;
     for(auto contact:contacts) {
+        if (state.mode==K1EngageState::Mode::Exploration &&
+            !CompanionCombatActive(server->GetCreatureByGameObjectID(contact.attacker)))
+            continue;
         if(!ContactSwingCurrent(contact) || !ContactActorsValid(contact)) {
             if(std::getenv("K1_ENGAGE_MELEE_HIT_TEST") && K1EngageOwnsPlayer(contact.attacker))++playerHitAudits[contact.serial].dropped;
             continue;
@@ -5815,7 +7995,7 @@ void ResolveMeleeContacts(const std::vector<MeleeContact>& contacts,long long sa
         auto* attacker=server->GetCreatureByGameObjectID(contact.attacker);
         auto* target=server->GetCreatureByGameObjectID(contact.target);
         // Accepted body hits enter the existing native damage service immediately.
-        if(!attacker || !target || attacker->GetDead() || target->GetDead()) continue;
+        if(!attacker || !target || CombatDown(attacker) || CombatDown(target)) continue;
         if(meleePoise[contact.attacker].clashOpponent!=contact.target)ClearClashEpisode(contact.attacker);
         if(meleePoise[contact.target].clashOpponent!=contact.attacker)ClearClashEpisode(contact.target);
         // A parry or native status cancels all remaining dual-hand contacts,
@@ -5914,10 +8094,15 @@ bool ClashContactProbe(CSWSCreature* player,CSWSCreature* enemy) {
 }
 } // namespace
 void K1EngagePreloadNavigation(CSWCArea* clientArea) {
-    if(!clientArea || !K1EngageEnabled() || !std::getenv("K1_ENGAGE_ENEMY_AI") || !NpcCombatAreaActive()) return;
+    if(!clientArea || !K1EngageEnabled() || !std::getenv("K1_ENGAGE_ENEMY_AI")) return;
+    if(!NpcCombatAreaActive() && !EndarSpireModule(g_pAppManager->m_pServerExoApp->GetModuleName())) return;
     auto* area=clientArea->GetServerArea();
     if(!area) return;
     npcNavigators.erase(area->m_objectId);
+    // Large Sandbox maps can exceed the whole-area point limit. Their graph is
+    // prepared at spawn using the actual position and NPC footprint.
+    if (K1IsSandboxModule(g_pAppManager->m_pServerExoApp->GetModuleName()))
+        return;
     // Client control-object assignment follows area geometry loading. The
     // authoritative player/path information is already available on the server.
     auto* anchor=g_pAppManager->m_pServerExoApp->GetPlayerCreature();
@@ -5942,6 +8127,8 @@ void K1EngagePreloadNavigation(CSWCArea* clientArea) {
         area->m_objectId,world.geometryQueries,world.rejectedOrigins,prepared.space,prepared.height,prepared.generation,static_cast<long long>(milliseconds));
 }
 void K1EngageUnloadNavigation(unsigned long long areaId) {
+    storySpiritId=OBJECT_INVALID;
+    storySpiritCast={};
     contactBodyRoots.clear();contactCurrentRoots.clear();
     SandboxUnload(areaId);
     ClearDismemberArea(areaId);
@@ -5984,9 +8171,9 @@ ParryAim ParryAimAt(CSWSCreature* enemy) {
     auto* player=ServerActor();auto* app=g_pAppManager->m_pClientExoApp;
     auto* module=app?app->GetModule():nullptr;
     auto* camera=module?module->m_pCamera:nullptr;
-    if(!K1EngageActive() || !player || player->GetDead() || nativeActionBody || !camera ||
+    if(!K1EngageActive() || !player || CombatDown(player) || nativeActionBody || !camera ||
         !HasMeleePoise(player) || PoiseBroken(player) || NativeStatusAnimation(player) ||
-        !enemy || enemy->GetDead() || enemy->GetArea()!=player->GetArea() || enemy->GetReputation(player->m_objectId,0)>10) return aim;
+        !enemy || CombatDown(enemy) || enemy->GetArea()!=player->GetArea() || enemy->GetReputation(player->m_objectId,0)>10) return aim;
     auto found=npcPlayback.find(enemy->m_objectId);
     if(found==npcPlayback.end() || found->second.ranged || !HasMeleePoise(enemy) || NativeStatusAnimation(enemy)) return aim;
     const Vector to=enemy->m_position-player->m_position;
@@ -6062,6 +8249,7 @@ void ApplySuccessfulParry(CSWSCreature* attacker,CSWSCreature* defender) {
     const auto now=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime();
     EndClashChain(attacker->m_objectId,now);
     if(defender==ServerActor()) {
+        meleePoise[defender->m_objectId].followupUntil=now+1000000;
         parrySuccessUntil=ContactWallUs()+300000;
         if(std::getenv("K1_ENGAGE_PARRY_TEST"))parryRenderRequested=true;
         fprintf(stderr,"K1_PARRY_SUCCESS_DIAL duration_ms=300 defender=%llu\n",defender->m_objectId);
@@ -6218,15 +8406,51 @@ bool K1EngageBlocksMelee(unsigned long long attackerId, unsigned long long targe
     if (front) fprintf(stderr,"K1_ENGAGE block attacker=%llu target=%llu\n",attackerId,targetId);
     return front;
 }
+bool K1EngageSandboxCreature(unsigned long long actorId) {
+    const auto actor=sandboxActors.find(actorId);
+    auto* creature=g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(actorId);
+    if (actor == sandboxActors.end())
+        return StoryCreatureMelee(creature,FindStoryCombatTemplate(creature));
+    if (SandboxSelkath(creature))
+        return !NpcRangedEquipped(creature) && !NativeNpcMeleeEquipped(creature);
+    return actor->second.creaturePoiseDamage>0;
+}
+bool K1EngageSandboxMelee(CSWSCreature* actor) {
+    if (!actor || NpcRangedEquipped(actor)) return false;
+    const auto* story=FindStoryCombatTemplate(actor);
+    return K1EngageSandboxCreature(actor->m_objectId) || NativeSandboxDroid(actor->m_objectId) ||
+        (story && story->nativeDroid && !actor->m_bInParty);
+}
+bool K1EngageFastSandboxCreature(unsigned long long actorId) {
+    const auto actor=sandboxActors.find(actorId);
+    if (actor != sandboxActors.end()) {
+        auto* creature=g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(actorId);
+        if (SandboxSelkath(creature))
+            return !actor->second.friendly && K1EngageSandboxCreature(actorId);
+    }
+    if (actor!=sandboxActors.end()) return actor->second.fastCreature;
+    if (!std::getenv("K1_ENGAGE_STORY")) return false;
+    auto* server=g_pAppManager->m_pServerExoApp;
+    auto* creature=server->GetCreatureByGameObjectID(actorId);
+    auto* player=ServerActor();
+    const auto* story=FindStoryCombatTemplate(creature);
+    return StoryCreatureMelee(creature,story) && player &&
+        (story->faction=="Creatures" || story->faction=="Selkath") &&
+        creature->GetReputation(player->m_objectId,0)<=10 && FastCreatureType(story->label);
+}
 bool K1EngageGuardContact(unsigned long long attackerId,unsigned long long targetId) {
     if(!K1EngageBlocksMelee(attackerId,targetId)) return false;
-    if(meleePoise[attackerId].clashOpponent!=targetId)ClearClashEpisode(attackerId);
+    const bool creature=K1EngageSandboxCreature(attackerId);
+    if(!creature && meleePoise[attackerId].clashOpponent!=targetId)ClearClashEpisode(attackerId);
     if(meleePoise[targetId].clashOpponent!=attackerId)ClearClashEpisode(targetId);
     auto* actor=g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(targetId);
     auto* attacker=g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(attackerId);
-    if(DirectionalParry(attacker,actor)) return true;
+    if(!creature && DirectionalParry(attacker,actor)) return true;
     const auto npc=npcPlayback.find(targetId);
-    if(npc!=npcPlayback.end() && npc->second.parrying && !npc->second.ranged &&
+    const auto attackingPoise=meleePoise.find(attackerId);
+    const bool protectedFollowup=K1EngageOwnsPlayer(attackerId) && attackingPoise!=meleePoise.end() &&
+        attackingPoise->second.followupSwing==attackSerial;
+    if(!creature && !protectedFollowup && npc!=npcPlayback.end() && npc->second.parrying && !npc->second.ranged &&
         attacker && (K1EngageOwnsPlayer(attackerId)?state.attacking:(npcPlayback.count(attackerId) && npcPlayback[attackerId].attacking)) && HasMeleePoise(attacker) && !PoiseBroken(attacker) &&
         ((meleePoise[targetId].clashOpponent==attackerId && meleePoise[targetId].clashParry) ||
          NpcContactParry(actor,K1EngageOwnsPlayer(attackerId)?attackSerial:npcPlayback[attackerId].serial,attackerId))) {
@@ -6239,7 +8463,7 @@ bool K1EngageGuardContact(unsigned long long attackerId,unsigned long long targe
     // through an ordinary held guard. Leave HP/poise damage to native contact.
     auto* guardingItem=NativeNpcRightItem(actor);
     if(guardingItem && guardingItem->m_baseItem==BASE_ITEM_STUN_BATON)return false;
-    const int block=IncomingBlockReaction(attacker);
+    const int block=creature?0:IncomingBlockReaction(attacker);
     const int poiseDamage=GuardPoiseDamage(attacker);
     SpendMeleePoise(actor,attackerId,poiseDamage,"guard_hit");
     if(StaffPoiseActor(attacker)) fprintf(stderr,"K1_STAFF_GUARD_DAMAGE attacker=%llu target=%llu points=%d\n",attackerId,targetId,poiseDamage);
@@ -6253,7 +8477,7 @@ void K1EngagePoiseDamaged(CSWSObject* target) {
 }
 bool K1EngageIncomingMelee(CSWSCreature* attacker, CSWSObject* target) {
     return K1EngageEnabled() && target && K1EngageOwnsPlayer(target->m_objectId)
-        && attacker && attacker->m_objectId != target->m_objectId;
+        && attacker && attacker->m_objectId != target->m_objectId && !NativeSandboxDroid(attacker->m_objectId);
 }
 bool K1EngageIncomingContact(CSWSCreature* attacker, CSWSObject* target) {
     if (!attacker || !target || attacker->GetArea()!=target->GetArea()) return false;
@@ -6261,7 +8485,9 @@ bool K1EngageIncomingContact(CSWSCreature* attacker, CSWSObject* target) {
     // so leaving the swing's range is a miss, independently of defense/accuracy rolls.
     Vector delta=target->m_position-attacker->m_position;
     float squared=delta.x*delta.x+delta.y*delta.y;
-    return squared<=4.0f && std::fabs(delta.z)<=1.5f &&
+    const float reach=K1EngageSandboxCreature(attacker->m_objectId)
+        ? attacker->MaxAttackRange(target->m_objectId,0,0) : 2.f;
+    return squared<=reach*reach && std::fabs(delta.z)<=1.5f &&
         attacker->m_orientation.x*delta.x+attacker->m_orientation.y*delta.y>=0;
 }
 void CSWGuiMainInterface::OnEngageHover(CSWGuiControl* control) {
@@ -6748,17 +8974,23 @@ void K1EngageRenderSaberMarks(CAurScene* scene) { DrawSaberSurfaceMarks(scene); 
 
 void K1ParryReticle::Draw(float delta) {
     if(!K1EngageActive()) return;
+    if(playerRanged.engaged && !RangedShoulderView()) return;
     int width=0,height=0;AurGUIGetScreenSize(width,height);
     if(width<=0 || height<=0) return;
-    const auto aim=SelectedParryAim();
-    target=aim.target;sector=aim.sector;guarding=state.Guarding();
-    const bool parrySuccess=ContactWallUs()<parrySuccessUntil;
+    const bool ranged=playerRanged.engaged;
+    const auto aim=ranged?decltype(SelectedParryAim()){}:SelectedParryAim();
+    target=aim.target;sector=aim.sector;guarding=!ranged && state.Guarding();
+    const auto now=ContactWallUs();
+    const bool parrySuccess=!ranged && now<parrySuccessUntil;
+    const auto* actor=ServerActor();
+    const auto poise=actor?meleePoise.find(actor->m_objectId):meleePoise.end();
+    const bool poiseDamaged=!ranged && poise!=meleePoise.end() && now<poise->second.damageFlashUntil;
     // Flush native image batches before the untextured control, then preserve
     // the same texture/program state already scoped by the saber HUD preview.
     CAurGUIImage::FlushBuffer(CAurGUIImage::cm_fAlpha);
     PreviewTextureState saved;
     const bool lighting=ASLgl::glIsEnabled(GL_LIGHTING)!=0,depth=ASLgl::glIsEnabled(GL_DEPTH_TEST)!=0;
-    const bool capture=parryRenderRequested && std::getenv("K1_ENGAGE_PARRY_TEST");
+    const bool capture=!ranged && parryRenderRequested && std::getenv("K1_ENGAGE_PARRY_TEST");
     int frame[4]={};std::vector<unsigned char> before;
     auto read=[&](std::vector<unsigned char>& data) {
         data.resize(size_t(frame[2])*frame[3]*3);
@@ -6786,17 +9018,51 @@ void K1ParryReticle::Draw(float delta) {
     // Screen Y is inverted above; keep the native GUI's counter-clockwise faces.
     auto triangle=[&](float ax,float ay,float bx,float by,float dx,float dy){vertex(ax,ay);vertex(dx,dy);vertex(bx,by);};
     GLRender::BeginImmediatePrimitive(Aurora::kPrimTriangles);
-    auto disk=[&](float radius,float r,float g,float b) {
-        ASLgl::glColor4f(r,g,b,1);
+    auto disk=[&](float radius,float r,float g,float b,float alpha=1.f) {
+        ASLgl::glColor4f(r,g,b,alpha);
         for(int i=0;i<16;++i) {
             const float a=i*6.283185307f/16,b=(i+1)*6.283185307f/16;
             triangle(cx,cy,cx+radius*std::cos(a),cy+radius*std::sin(a),cx+radius*std::cos(b),cy+radius*std::sin(b));
         }
     };
-    disk(3.f*scale,0,0,0);disk(1.8f*scale,1,1,1);
-    if(target!=OBJECT_INVALID || parrySuccess) for(int side=0;side<4;++side) {
+    if(!ranged) {
+        disk(3.f*scale,0,0,0);
+        disk(1.8f*scale,1,1,1);
+    }
+    if(ranged) {
+        auto* module=g_pAppManager->m_pClientExoApp->GetModule();
+        const float fov=module && module->m_pCamera?module->m_pCamera->GetViewAngle():45.f;
+        constexpr float radians=.01745329252f;
+        const float radius=height*.5f*std::tan(playerRanged.spread*radians)/
+                           std::tan(std::max(1.f,fov)*radians*.5f);
+        auto ring=[&](float inner,float outer,float r,float g,float b,float alpha) {
+            ASLgl::glColor4f(r,g,b,alpha);
+            constexpr int segments=48;
+            for(int i=0;i<segments;++i) {
+                const float a=i*6.283185307f/segments,end=(i+1)*6.283185307f/segments;
+                const float x=std::cos(a),y=std::sin(a),nextX=std::cos(end),nextY=std::sin(end);
+                triangle(cx+inner*x,cy+inner*y,cx+outer*x,cy+outer*y,cx+outer*nextX,cy+outer*nextY);
+                triangle(cx+inner*x,cy+inner*y,cx+outer*nextX,cy+outer*nextY,cx+inner*nextX,cy+inner*nextY);
+            }
+        };
+        const auto& blue=CGuiInGame::COLOR_BLUE;
+        ring(std::max(0.f,radius-1.25f*scale),radius+1.25f*scale,0,0,0,.30f);
+        ring(std::max(0.f,radius-.50f*scale),radius+.50f*scale,blue.x,blue.y,blue.z,.72f);
+        disk(1.8f*scale,blue.x,blue.y,blue.z,.72f);
+        if(std::getenv("K1_ENGAGE_RANGED_TEST")) {
+            static int lastRadius=-1;
+            const int rounded=static_cast<int>(std::lround(radius));
+            if(lastRadius!=rounded) {
+                fprintf(stderr,"K1_RANGED_RETICLE cone=%.3f radius=%.2f fov=%.2f height=%d\n",
+                        playerRanged.spread,radius,fov,height);
+                lastRadius=rounded;
+            }
+        }
+    } else if(target!=OBJECT_INVALID || parrySuccess || poiseDamaged) for(int side=0;side<4;++side) {
         const bool selected=side==sector;
-        if(parrySuccess || (selected && guarding)) {
+        if(poiseDamaged) ASLgl::glColor4f(1.f,.12f,.12f,1.f);
+        else if(parrySuccess) ASLgl::glColor4f(.15f,1.f,.25f,1.f);
+        else if(selected && guarding) {
             const auto& yellow=CSWGuiManager::COLOR_YELLOW;
             ASLgl::glColor4f(yellow.x,yellow.y,yellow.z,1.f);
         }
@@ -6835,16 +9101,20 @@ void K1ParryReticle::Draw(float delta) {
         };
         const bool dot=pixel(cx,cy,0)>220 && pixel(cx,cy,1)>220 && pixel(cx,cy,2)>220;
         bool highlight=true;
-        if(parrySuccess)for(int side=0;side<4;++side) {
+        const auto flashColor=[&](int r,int g,int b) {
+            return poiseDamaged ? r>220 && g<60 && b<60 : g>220 && r<65 && b<90;
+        };
+        if(parrySuccess || poiseDamaged)for(int side=0;side<4;++side) {
             const float angle=(side+.5f)*1.5707963268f;
             const float x=cx+18.5f*scale*std::sin(angle),y=cy-18.5f*scale*std::cos(angle);
-            highlight=highlight && pixel(x,y,0)>220 && pixel(x,y,1)>220 && pixel(x,y,2)<40;
+            highlight=highlight && flashColor(pixel(x,y,0),pixel(x,y,1),pixel(x,y,2));
         }
         if(target!=OBJECT_INVALID && sector>=0) {
             const float angle=(sector+.5f)*1.5707963268f;
             const float x=cx+18.5f*scale*std::sin(angle),y=cy-18.5f*scale*std::cos(angle);
             const int r=pixel(x,y,0),g=pixel(x,y,1),b=pixel(x,y,2);
-            highlight=highlight && ((parrySuccess || guarding)?(r>220 && g>220 && b<40):(b>150 && b>r*1.5f));
+            highlight=highlight && ((parrySuccess || poiseDamaged)?flashColor(r,g,b):
+                guarding?(r>220 && g>220 && b<40):(b>150 && b>r*1.5f));
         }
         int program=0;ASLgl::glGetIntegerv(0x8B8D,&program);
         bool cache=GLRender::cm_uiCurrentStage==saved.cachedStage && k1host_save_preview_program()==saved.program && program==saved.programId;
@@ -6854,7 +9124,7 @@ void K1ParryReticle::Draw(float delta) {
             ok?"PASS":"FAIL",sector,guarding,parrySuccess,width,height,dot,highlight,outside,changed,cache);
         parryRenderFailed=parryRenderFailed || !ok;++parryRenderChecks;parryRenderRequested=false;
     }
-    if(std::getenv("K1_ENGAGE_PARRY_TEST")) {
+    if(!ranged && std::getenv("K1_ENGAGE_PARRY_TEST")) {
         static int previous=-9;static unsigned long long previousTarget=0;
         if(previous!=sector || previousTarget!=target) {
             fprintf(stderr,"K1_PARRY_RETICLE target=%llu sector=%d guard=%d screen=%d,%d aim=%g,%g\n",target,sector,guarding,width,height,aim.right,aim.up);
@@ -7024,7 +9294,7 @@ void K1PoiseWeaponView::Draw(float delta) {
             !hudOwner->m_lblCombatModeMsg2.m_tail.bVisible && !hudOwner->m_lblCombatMsgBg.m_tail.bVisible;
         fprintf(stderr,"K1_POISE_BANNER_MASK_%s percent=%d\n",bannerHidden?"PASS":"FAIL",percent);
     }
-    if(!m_scene.m_pScene || !m_scene.m_pCamera) return;
+    if(!m_scene.m_pScene || !m_scene.m_pCamera || (ammoMeter && percent<=0)) return;
     // Native Scene::Render's attribute push/pop does not restore the other
     // fixed-function texture units on this host. Saber materials leave unit2
     // enabled, contaminating the next world's texture combination.
@@ -7050,7 +9320,24 @@ void K1PoiseWeaponView::Draw(float delta) {
     const bool clipped=ASLgl::glIsEnabled(0x0C11)!=0;
     ASLgl::glEnable(0x0C11);
     // Preview blade draws scope depletion; solid swords retain their grip span.
-    ASLgl::glScissor(viewport[0],viewport[1],viewport[2],viewport[3]);
+    int clipWidth=viewport[2];
+    if(ammoMeter && percent<100 && m_scene.m_aModels.m_count) {
+        auto* model=static_cast<Gob*>(m_scene.m_aModels.m_pArray[0]);
+        float low=1e30f,high=-1e30f;
+        for(float x:{previewLow.x,previewHigh.x}) for(float y:{previewLow.y,previewHigh.y}) for(float z:{previewLow.z,previewHigh.z}) {
+            const Vector world=model->m_vPosition+Rotate(model->m_qOrientation,Vector(x,y,z));
+            const float screen=m_scene.m_pCamera->MapToScreen(world,false).x;
+            low=std::min(low,screen);
+            high=std::max(high,screen);
+        }
+        if(std::isfinite(low) && std::isfinite(high))
+            clipWidth=std::max(0,std::min(viewport[2],int(std::ceil(low+(high-low)*percent*.01f))-viewport[0]));
+    }
+    ASLgl::glScissor(viewport[0],viewport[1],clipWidth,viewport[3]);
+    if(ammoMeter && std::getenv("K1_ENGAGE_RANGED_TEST") && lastDrawnPercent!=percent) {
+        fprintf(stderr,"K1_RANGED_PREVIEW ammo=%d clip=%d viewport=%d\n",percent,clipWidth,viewport[2]);
+        lastDrawnPercent=percent;
+    }
     m_scene.m_pCamera->RenderScene();
     ++draws;
     if(std::getenv("K1_ENGAGE_POISE_TEST") && (lastDrawnPercent!=percent || draws%60==0)) {
@@ -7134,9 +9421,9 @@ Quaternion PoiseWeaponOrientation(Gob* model,const Vector& size) {
     const Quaternion horizontal=PoisePreviewOrientation(size);
     return SwordModelGeometry(model)?normalize(horizontal*Quaternion(Vector(0,0,1),1.5707963268f)):horizontal;
 }
-float PoiseWeaponFrameLength(Gob* model,const Vector& size) {
+float PoiseWeaponFrameLength(Gob* model,const Vector& size,bool ranged=false) {
     const float length=std::max(.3f,std::max(size.x,std::max(size.y,size.z)));
-    if(!SwordModelGeometry(model))return length;
+    if(!ranged && !SwordModelGeometry(model))return length;
     const Quaternion orientation=PoiseWeaponOrientation(model,size);
     const Vector x=orientation.xdir(),y=orientation.ydir(),z=orientation.zdir();
     const float width=std::fabs(x.x)*size.x+std::fabs(y.x)*size.y+std::fabs(z.x)*size.z;
@@ -7232,13 +9519,17 @@ void UpdateDualPoiseSaber(CSWGuiMainInterface* hud,CSWCCreature* client,int perc
 void UpdatePoiseHud(CSWGuiMainInterface* hud) {
     auto* actor=ServerActor();
     auto* client=Actor();
-    const bool visible=state.mode!=K1EngageState::Mode::Exploration && HasMeleePoise(actor);
+    const bool ranged=RangedWeapon(client)!=nullptr;
+    const bool visible=state.mode!=K1EngageState::Mode::Exploration && (ranged || HasMeleePoise(actor));
     hud->m_poiseWeapon.m_tail.bVisible=visible;
-    hud->m_poiseOffhand.m_tail.bVisible=visible && DualMode();
+    hud->m_poiseWeapon.ammoMeter=ranged;
+    hud->m_poiseOffhand.m_tail.bVisible=visible && !ranged && DualMode();
     hud->m_poisePercent.m_tail.bVisible=visible;
+    hud->m_rangedFeatIcon.m_tail.bVisible=visible;
     if(!visible || !client) return;
     LayoutPoiseHud(hud);
-    const int percent=meleePoise[actor->m_objectId].percent;
+    const int percent=ranged?(playerRanged.actor==client->m_objectId?playerRanged.ammo*100/rangedCapacity:100):
+        meleePoise[actor->m_objectId].percent;
     hud->m_poiseWeapon.percent=percent;
     char text[16];std::snprintf(text,sizeof(text),"%d%%",percent);
     hud->m_poisePercent.m_text.m_params.SetText(CExoString(text));
@@ -7246,6 +9537,28 @@ void UpdatePoiseHud(CSWGuiMainInterface* hud) {
     hud->m_poisePercent.m_text.m_params.m_fAlpha=1.f;
     auto& numberParams=hud->m_poisePercent.m_text.m_params;
     numberParams.SetColor(PoiseNumberColor(numberParams.m_defaultColor));
+    {
+        const auto& label=hud->m_poisePercent.m_extent;
+        const int size=std::max(1,label.h*3/5);
+        const int textWidth=hud->m_poisePercent.m_text.GetIdealWidthAndHeight().w;
+        auto& icon=hud->m_rangedFeatIcon;
+        icon.SetExtent(CSWGuiExtent(label.x+(label.w+textWidth)/2+size/4,label.y+(label.h-size)/2,size,size));
+        const auto& melee=meleeStanceFeats[PlayerMeleeStance()];
+        const int rank=ranged?0:MeleeStanceRank(actor,PlayerMeleeStance());
+        const int featId=ranged?rangedModes[playerRanged.mode].feat:
+            rank==3?melee.master:rank==2?melee.improved:melee.base;
+        const auto* feat=featId?g_pRules->GetFeat(featId):nullptr;
+        icon.m_border.m_params.SetFillImage(feat?feat->m_icon:CResRef("i_attack"));
+        if(ranged && std::getenv("K1_ENGAGE_RANGED_TEST")) {
+            static int previousFeat=-1,previousPercent=-1;
+            if(previousFeat!=featId || previousPercent!=percent) {
+                fprintf(stderr,"K1_PLAYER_RANGED_HUD feat=%d ammo=%d image=%s loaded=%d\n",featId,percent,
+                        icon.m_border.m_params.m_fillImage.GetResRefStr(),
+                        icon.m_border.m_pFillImage && icon.m_border.m_pFillImage->GetImageWidth()>0);
+                previousFeat=featId;previousPercent=percent;
+            }
+        }
+    }
     if(std::getenv("K1_ENGAGE_POISE_TEST")) {
         static int last=-1,lastWidth=0,lastHeight=0;
         auto& view=hud->m_poiseWeapon;
@@ -7263,8 +9576,8 @@ void UpdatePoiseHud(CSWGuiMainInterface* hud) {
     auto* live=client->GetModel(CSWCAnimBase::ANIM_MODEL_RIGHT_ITEM_BODY,1);
     if(!live || !live->m_pModel) return;
     auto& view=hud->m_poiseWeapon;
-    if(DualMode()) UpdateDualPoiseSaber(hud,client,percent);
-    if(DoubleBladePoiseWeapon() && view.singleModelLength<=0.f) {
+    if(!ranged && DualMode()) UpdateDualPoiseSaber(hud,client,percent);
+    if(!ranged && DoubleBladePoiseWeapon() && view.singleModelLength<=0.f) {
         // Measure the established blue single-saber framing through the same
         // native loader/bounds path; never depend on which weapon loaded first.
         const int index=view.m_scene.m_aModels.m_count;
@@ -7281,7 +9594,7 @@ void UpdatePoiseHud(CSWGuiMainInterface* hud) {
     }
     // Native saber resources encode both the hilt type and current crystal variant.
     // Native solid swords retain their actual model and a grip-bounded crop.
-    const CExoString resource(PoiseWeaponResource(live));
+    const CExoString resource(ranged?live->m_pModel->m_szName:PoiseWeaponResource(live));
     if(view.resource==resource) return;
     while(view.m_scene.m_aModels.m_count) view.m_scene.RemoveModel(0,1);
     auto* model=static_cast<Gob*>(view.m_scene.AddModel(resource,-1));
@@ -7289,18 +9602,19 @@ void UpdatePoiseHud(CSWGuiMainInterface* hud) {
     view.resource=resource;
     view.m_scene.m_pScene->SetAmbient(Vector(1,1,1));
     model->m_bAlwaysRendering=true;
-    model->PlayAnimation(const_cast<char*>("powered"),0,AnimRun::kAnimNoBlendIn,0.f);
+    if(!ranged) model->PlayAnimation(const_cast<char*>("powered"),0,AnimRun::kAnimNoBlendIn,0.f);
     model->Animate(.0001f);
     Vector low,high,midpoint;view.bladeLength=PoisePreviewBounds(model,low,high,midpoint);
+    view.previewLow=low;view.previewHigh=high;
     const Vector size=high-low;
     const Quaternion q=PoiseWeaponOrientation(model,size);
     model->SetOrientation(q);
     model->SetPosition(Rotate(q,(low+high)*-.5f));
     view.bladeDepth=Rotate(q,midpoint-(low+high)*.5f).y;
-    const float height=PoiseWeaponFrameLength(model,size);
+    const float height=PoiseWeaponFrameLength(model,size,ranged);
     view.sourceModelLength=height;
     view.modelLength=height;LayoutPoiseHud(hud);FramePoiseSaber(view);
-    if(DualMode()) UpdateDualPoiseSaber(hud,client,percent);
+    if(!ranged && DualMode()) UpdateDualPoiseSaber(hud,client,percent);
     fprintf(stderr,"K1_POISE_HUD model=%s height=%g blade=%g depth=%g size_ratio=%g percent=%d\n",resource.CStr(),height,view.bladeLength,view.bladeDepth,PoiseStaffSizeRatio(view),percent);
 }
 
@@ -7340,6 +9654,11 @@ void K1EngageHud(CSWGuiMainInterface* hud) {
         hud->m_poisePercent.Initialize(CSWGuiExtent(0,74,420,40),label,noBorder,1.f);
         hud->m_poisePercent.m_tail.bIgnoreMouse=true;
         hud->AddControl(&hud->m_poisePercent);
+        label.SetText(CExoString(""));
+        const CSWGuiBorderParams iconBorder(CResRef(),CResRef(),CResRef(),2,0,1.f,Vector(1,1,1),0);
+        hud->m_rangedFeatIcon.Initialize(CSWGuiExtent(0,0,24,24),label,iconBorder,1.f);
+        hud->m_rangedFeatIcon.m_tail.bIgnoreMouse=true;
+        hud->AddControl(&hud->m_rangedFeatIcon);
         hud->m_parryReticle.m_tail.bIgnoreMouse=true;
         hud->AddControl(&hud->m_parryReticle);
     }
@@ -7347,7 +9666,7 @@ void K1EngageHud(CSWGuiMainInterface* hud) {
     UpdatePoiseHud(hud);
     int reticleWidth=0,reticleHeight=0;AurGUIGetScreenSize(reticleWidth,reticleHeight);
     hud->m_parryReticle.SetExtent(CSWGuiExtent(0,0,reticleWidth,reticleHeight));
-    hud->m_parryReticle.m_tail.bVisible=K1EngageActive();
+    hud->m_parryReticle.m_tail.bVisible=K1EngageActive() && (!playerRanged.engaged || RangedShoulderView());
     const bool enabled=Supported(Actor());
     if (hud->m_btnEngage.m_tail.bEnabled != enabled)
         hud->m_btnEngage.SetEnabled(enabled);
@@ -7365,7 +9684,10 @@ void K1EngageHudDestroyed(CSWGuiMainInterface* hud) {
         enemyRepositionAfter.clear();
         utilityBlend = {};
         retainedPlanningPose = false;
-        npcBolts.clear();
+        combatBolts.clear();
+        ClearRangedVisuals();
+        playerRanged={};
+        partyAmmo.clear();
         meleePoise.clear();
         parrySuccessUntil=0;
         blockObservations.clear();
@@ -8151,9 +10473,16 @@ CSWSCreature* SpawnArenaOpponent(CSWSCreature* actor,const Vector& spawn,bool gu
     }
     return npc;
 }
-void SandboxRegister(CSWSCreature* actor,bool friendly) {
+void SandboxRegister(CSWSCreature* actor,bool friendly,int creaturePoiseDamage=0,bool fastCreature=false) {
     actor->m_bPlot=0;actor->m_bMin1HP=0;actor->m_bDestroyable=1;
-    if(!sandboxActors.emplace(actor->m_objectId,SandboxActor{friendly,int(actor->m_bCommandable),int(actor->m_bPassiveAttackBehaviour)}).second)return;
+    if(creaturePoiseDamage) {
+        actor->m_bCommandable=1;
+        actor->m_bPassiveAttackBehaviour=0;
+    }
+    const auto entry=sandboxActors.emplace(actor->m_objectId,SandboxActor{friendly,int(actor->m_bCommandable),int(actor->m_bPassiveAttackBehaviour)});
+    if(!entry.second)return;
+    entry.first->second.creaturePoiseDamage=creaturePoiseDamage;
+    entry.first->second.fastCreature=fastCreature;
     auto& force=sandboxForces[actor->m_objectId];force={};force.actor=actor->m_objectId;
     force.next=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime()+3000000;
 }
@@ -8202,16 +10531,59 @@ void SandboxSaberColor(CSWSCreature* actor,int color) {
     for(int slot:{CSWInventory::SLOT_RIGHTWEAPON,CSWInventory::SLOT_LEFTWEAPON})if(auto* item=actor->m_pInventory->GetItemInSlot(slot))
         if(SaberType(item->m_baseItem))item->m_nModelVariation=static_cast<unsigned char>(color);
 }
+void PrepareNamedNpcLoadout(CSWSCreature* actor) {
+    const auto& settings=NamedTuning(actor);
+    if(!settings.forceOnly) {
+        ReadyNamedNpcWeapon(actor);
+        if(settings.defaultSword && !NativeNpcRightItem(actor))
+            EquipFixtureWeapon(actor,"g_w_vbroswrd01",CSWInventory::SLOT_RIGHTWEAPON);
+        return;
+    }
+    for(unsigned int slot:{CSWInventory::SLOT_RIGHTWEAPON,CSWInventory::SLOT_LEFTWEAPON}) {
+        auto* item=actor->m_pInventory->GetItemInSlot(slot);
+        if(item && actor->UnequipItem(item))delete item;
+    }
+    if(auto* repository=actor->GetItemRepository(1))for(unsigned int i=repository->ItemListGetCount();i>0;--i) {
+        auto* item=repository->ItemListGetItem(i-1);
+        if(item && item->GetBaseItem() && item->GetBaseItem()->m_nWeaponType && repository->RemoveItem(item))delete item;
+    }
+    for(int id=0;id<g_pRules->m_pSpellArray->m_nCount;++id) {
+        const auto* spell=g_pRules->GetSpell(id);
+        if(spell && (spell->m_nUserType==CSWSpell::USERTYPE_FORCEPOWER || spell->m_nUserType==CSWSpell::USERTYPE_MASTER))
+            actor->m_pStats->AddKnownSpell(0,id);
+    }
+}
 CSWSCreature* SandboxSpawn(int stance,bool friendly,CExoString& message,int group,int variant,bool hostile,const SandboxNativeTemplate* appearance,int color,int saberStance) {
     auto* player=ServerActor();auto* server=g_pAppManager->m_pServerExoApp;
     if(!sandboxReady || !player || player->GetDead() || !player->GetArea() || (!server->GetFactionManager() || !server->GetFactionManager()->GetFaction(2)) || stance<0 || stance>=int(sizeof(k1DarkJediTypes)/sizeof(k1DarkJediTypes[0]))){message=CExoString("Cannot spawn here.");return nullptr;}
     Vector forward=player->m_orientation;forward.z=0;if(magnitude(forward)<.01f){message=CExoString("Cannot determine facing.");return nullptr;}forward=normalize(forward);
     JkaWorld world(player);auto* area=static_cast<CSWSArea*>(player->GetArea());Vector spawn;bool clear=false;
-    for(float distance:{3.f,3.5f,4.f}) {
-        spawn=player->m_position+forward*distance;
-        clear=area->PositionWalkable(spawn) && world.trace(JkaPoint(spawn),JkaPoint(spawn+Vector(.002f,0,0)),true).clear && world.trace(JkaPoint(player->m_position),JkaPoint(spawn),false).clear;
-        if(clear)for(int i=0;i<area->m_aObjectsByX.m_count;++i){auto* other=server->GetCreatureByGameObjectID(area->m_aObjectsByX.m_pArray[i]);if(other && !other->GetDead() && magnitude(other->m_position-spawn)<1.2f){clear=false;break;}}
-        if(clear)break;
+    const bool sandboxMap = K1IsSandboxModule(server->GetModuleName());
+    const Vector side(-forward.y, forward.x, 0);
+    const float lanes[] = {0.f, 1.75f, -1.75f, 3.5f, -3.5f};
+    const float distances[] = {3.f, 3.5f, 4.f, 5.f, 6.f, 8.f, 2.f, 0.f, -2.f, -4.f};
+    for (int lane = 0; lane < (sandboxMap ? 5 : 1) && !clear; ++lane) {
+        for (int step = 0; step < (sandboxMap ? 10 : 3); ++step) {
+            spawn = player->m_position + forward * distances[step] + side * lanes[lane];
+            if (magnitude(spawn - player->m_position) < 1.75f)
+                continue;
+            if (sandboxMap)
+                spawn.z = area->ComputeHeight(spawn, 1, nullptr);
+            clear = area->PositionWalkable(spawn) &&
+                world.trace(JkaPoint(spawn), JkaPoint(spawn + Vector(.002f, 0, 0)), true).clear &&
+                world.trace(JkaPoint(player->m_position), JkaPoint(spawn), sandboxMap).clear;
+            if (clear) {
+                for (int i = 0; i < area->m_aObjectsByX.m_count; ++i) {
+                    auto* other = server->GetCreatureByGameObjectID(area->m_aObjectsByX.m_pArray[i]);
+                    if (other && !other->GetDead() && magnitude(other->m_position - spawn) < 1.2f) {
+                        clear = false;
+                        break;
+                    }
+                }
+            }
+            if (clear)
+                break;
+        }
     }
     if(!clear){message=CExoString("Not enough room ahead. Move to a clear spot.");fprintf(stderr,"K1_SANDBOX_SPAWN_REJECT reason=space\n");return nullptr;}
     const SandboxNativeTemplate* native=nullptr;
@@ -8227,9 +10599,17 @@ CSWSCreature* SandboxSpawn(int stance,bool friendly,CExoString& message,int grou
         actor=new CSWSCreature(OBJECT_INVALID,0);
         if(!actor->LoadFromTemplate(CResRef(native->creature.c_str()),0)){delete actor;actor=nullptr;}
         if(actor) {
-            ConfigureNpcPoise(actor);
+            if(native->faction=="Droids") {
+                actor->m_bCommandable=1;
+                actor->m_bPassiveAttackBehaviour=0;
+            }
+            if(native->named)PrepareNamedNpcLoadout(actor);
+            if(!native->nativeDroid && native->faction!="Creatures" &&
+                (native->faction!="Selkath" || NativeNpcMeleeEquipped(actor) || NpcRangedEquipped(actor)) &&
+                (native->faction!="Droids" || NpcRangedEquipped(actor)))
+                ConfigureNpcPoise(actor);
             sandboxNativeActors.insert(actor->m_objectId);
-            sandboxStances[actor->m_objectId]=saberStance<0?NpcCombatPolicy(actor).stance:saberStance;
+            if (saberStance >= 0) sandboxStances[actor->m_objectId]=saberStance;
             SandboxSaberColor(actor,color);
             if(appearance) {
                 std::unique_ptr<CSWSCreature> look(new CSWSCreature(OBJECT_INVALID,0));
@@ -8240,34 +10620,92 @@ CSWSCreature* SandboxSpawn(int stance,bool friendly,CExoString& message,int grou
                 actor->m_pStats->m_nAppearanceType=info.core.m_nAppearanceId;
                 actor->UpdateAppearanceDependantInfo(1);
             }
-            actor->SetOrientation(-forward);
+            Vector facing = player->m_position - spawn;
+            facing.z = 0;
+            actor->SetOrientation(normalize(facing));
             actor->AddToArea(area,spawn.x,spawn.y,spawn.z,1,1);
-            JkaWorld nativeWorld(actor);
-            auto prepared=npcNavigators.find(area->m_objectId);
-            const auto* path=actor->m_pPathfindInfo;
-            const bool fits=nativeWorld.trace(JkaPoint(spawn),JkaPoint(spawn+Vector(.002f,0,0)),true).clear;
-            const bool needsGraph=prepared==npcNavigators.end() || prepared->second.area!=area ||
-                prepared->second.space+.00001f<path->m_fPersonalSpace || prepared->second.height+.00001f<path->m_fHeight;
-            auto graph=fits && needsGraph?BuildNavigation(nativeWorld):nullptr;
-            if(!fits || (needsGraph && !graph)) {
-                sandboxNativeActors.erase(actor->m_objectId);sandboxStances.erase(actor->m_objectId);sandboxAppearances.erase(actor->m_objectId);actor->RemoveFromArea(0);delete actor;
-                message=CExoString("NPC footprint cannot navigate this location.");return nullptr;
+            if (NamedTuning(actor).forceOnly) {
+                // Native k37_spn_freedon applies this permanent shield visual.
+                auto* shield = new CGameEffect(1);
+                shield->m_subType = CSWSEffectListHandler::EFFECT_VISUALEFFECT;
+                shield->m_durationTypeBits = CGameEffect::DURATION_TYPE_PERMANENT;
+                shield->SetInteger(0, VFX_DUR_SHIELD_BLUE_02);
+                shield->SetInteger(2, 0);
+                shield->SetCreator(actor->m_objectId);
+                actor->ApplyEffect(shield, 0, 1);
             }
-            if(graph) {
-                PreparedNavigation next;next.graph=graph;next.area=area;
-                next.space=path->m_fPersonalSpace;next.height=path->m_fHeight;
-                next.generation=++navigationGeneration;npcNavigators[area->m_objectId]=next;
-                fprintf(stderr,"K1_NATIVE_NPC_NAV_PREPARED actor=%llu space=%g height=%g phase=spawn\n",actor->m_objectId,next.space,next.height);
-            }
-            fprintf(stderr,"K1_SANDBOX_NATIVE_SPAWN actor=%llu source=%s/%s appearance=%d hp=%d level=%d force=%d\n",
-                actor->m_objectId,native->module.c_str(),native->source.c_str(),actor->m_appearance.m_headId,
-                actor->GetCurrentHitPoints(0),actor->m_pStats->GetLevel(0),actor->m_pStats->m_nCurrentForcePoints);
         }
     } else actor=SpawnArenaOpponent(player,spawn,false,false,false,k1DarkJediTypes[stance].creature);
     if(!actor){message=CExoString("NPC resources unavailable.");return nullptr;}
+    CExoString bodyModel;
+    g_pRules->m_p2DArrays->m_pAppearance->GetCExoStringEntry(actor->m_appearance.m_headId,
+        CTwoDimArrays::COL2DA_APPEARANCETABLE_RACE,&bodyModel);
+    float runDist=0.f,walkDist=0.f;
+    auto* appearances=g_pRules->m_p2DArrays->m_pAppearance;
+    const bool hasGait=appearances->GetFLOATEntry(actor->m_appearance.m_headId,
+        CTwoDimArrays::COL2DA_APPEARANCETABLE_RUNDIST,&runDist) &&
+        appearances->GetFLOATEntry(actor->m_appearance.m_headId,
+        CTwoDimArrays::COL2DA_APPEARANCETABLE_WALKDIST,&walkDist);
+    const bool fixedDroid=native && (native->faction=="Droids" || native->faction=="Creatures") &&
+        (actor->m_pStats->m_fRunRate<=0.f || (hasGait && runDist<=0.f && walkDist<=0.f) ||
+         !_stricmp(bodyModel.CStr(),"c_turret01") || !_stricmp(bodyModel.CStr(),"c_turret02"));
+    if (!fixedDroid && (native || sandboxMap)) {
+        JkaWorld npcWorld(actor);
+        const auto prepared = npcNavigators.find(area->m_objectId);
+        const auto* path = actor->m_pPathfindInfo;
+        const bool cached = prepared != npcNavigators.end() && prepared->second.area == area;
+        const bool needsGraph = !cached ||
+            prepared->second.space + .00001f < path->m_fPersonalSpace ||
+            prepared->second.height + .00001f < path->m_fHeight ||
+            (sandboxMap && magnitude(prepared->second.center - spawn) > SandboxNavigationRadius * .5f);
+        const bool fits = npcWorld.trace(JkaPoint(spawn), JkaPoint(spawn + Vector(.002f, 0, 0)), true).clear;
+        if (sandboxMap && cached) {
+            npcWorld.clearanceSpace = std::max(prepared->second.space, path->m_fPersonalSpace);
+            npcWorld.clearanceHeight = std::max(prepared->second.height, path->m_fHeight);
+        }
+        auto graph = fits && needsGraph ? BuildNavigation(npcWorld, sandboxMap ? &spawn : nullptr) : nullptr;
+        if (!fits || (needsGraph && !graph)) {
+            sandboxNativeActors.erase(actor->m_objectId);
+            sandboxStances.erase(actor->m_objectId);
+            sandboxAppearances.erase(actor->m_objectId);
+            if (arenaForce.actor == actor->m_objectId)
+                arenaForce = {};
+            actor->RemoveFromArea(0);
+            delete actor;
+            message = CExoString("NPC footprint cannot navigate this location.");
+            return nullptr;
+        }
+        if (graph) {
+            PreparedNavigation next;
+            next.graph = graph;
+            next.area = area;
+            next.space = std::max(path->m_fPersonalSpace, npcWorld.clearanceSpace);
+            next.height = std::max(path->m_fHeight, npcWorld.clearanceHeight);
+            next.center = spawn;
+            next.generation = ++navigationGeneration;
+            npcNavigators[area->m_objectId] = next;
+            fprintf(stderr, "K1_SANDBOX_NAV_PREPARED actor=%llu space=%g height=%g phase=spawn\n",
+                    actor->m_objectId, next.space, next.height);
+        }
+    }
+
+    if (native)
+        fprintf(stderr,"K1_SANDBOX_NATIVE_SPAWN actor=%llu source=%s/%s appearance=%d hp=%d level=%d force=%d\n",
+                actor->m_objectId,native->module.c_str(),native->source.c_str(),actor->m_appearance.m_headId,
+                actor->GetCurrentHitPoints(0),actor->m_pStats->GetLevel(0),actor->m_pStats->m_nCurrentForcePoints);
     if(friendly)server->GetFactionManager()->GetFaction(2)->AddMember(actor->m_objectId,0);
     else if(native && hostile && server->GetFactionManager()->GetFaction(1))server->GetFactionManager()->GetFaction(1)->AddMember(actor->m_objectId,0);
-    SandboxRegister(actor,friendly);lastSandboxSpawn=actor->m_objectId;
+    const bool creature=native && (native->faction=="Creatures" ||
+        (native->faction=="Selkath" && !NativeNpcMeleeEquipped(actor) && !NpcRangedEquipped(actor)));
+    const bool unarmedDroid=native && !native->nativeDroid && native->faction=="Droids" && !NpcRangedEquipped(actor);
+    const int creaturePoiseDamage=creature || unarmedDroid
+        ? CreaturePoiseDamage(native->label,actor->GetMaxHitPoints(0)) : 0;
+    const bool fastCreature=creature && !friendly && FastCreatureType(native->label);
+    SandboxRegister(actor,friendly,creaturePoiseDamage,fastCreature);
+    auto& registered=sandboxActors.at(actor->m_objectId);
+    registered.nativeDroid=native && native->nativeDroid;
+    registered.fixedDroid=fixedDroid;
+    lastSandboxSpawn=actor->m_objectId;
     // Seed mutual native visibility, retaining native faction reputation for
     // both controller selection and ordinary KotOR targeting/powers.
     actor->AddToVisibleList(player->m_objectId,1,0,0,0);player->AddToVisibleList(actor->m_objectId,1,0,0,0);
@@ -8501,10 +10939,403 @@ void SandboxUnload(unsigned long long areaId) {
 #include "include/k1npcpolicyprobe.h"
 #include "include/k1meleehitprobe.h"
 #include "include/k1grenademineprobe.h"
+void ForceSpeedRateProbe(CSWSCreature* player) {
+    static int step=0,ticks=0;
+    static float base=0;
+    if(!sandboxReady || step<0)return;
+    const int powers[]={FORCE_POWER_SPEED_BURST,FORCE_POWER_KNIGHT_SPEED,FORCE_POWER_SPEED_MASTERY};
+    auto fail=[&](const char* reason){fprintf(stderr,"K1_FORCE_SPEED_RATE_FAIL step=%d reason=%s\n",step,reason);step=-1;};
+    auto* stats=player->m_pStats;
+    if(!step) {
+        base=PlayerMeleeRate();
+        stats->SetClass(0,CLASS_TYPE_JEDICONSULAR);
+        stats->m_nBaseForcePoints=500;
+        for(int spell:powers)stats->AddKnownSpell(0,spell);
+    }
+    if(step%2==0) {
+        if(player->m_actionList.m_pInternal->m_nCount || player->m_pCombatRound->m_bRoundStarted) {
+            if(++ticks>300)fail("prior action did not finish");
+            return;
+        }
+        stats->m_nCurrentForcePoints=player->GetMaxForcePoints();
+        if(!player->AddCastSpellActions(powers[step/2],0,0,0,1,player->m_position,player->m_objectId,0,0,1,0,0,0,-1,0xff,1)) {
+            fail("native cast did not queue");return;
+        }
+        ++step;ticks=0;return;
+    }
+    const int rank=(step+1)/2;
+    if(ActiveForceSpeedRank(player)!=rank) {
+        if(++ticks>300) {
+            for(int i=0;i<player->m_effects.m_count;++i) {
+                const auto* effect=player->m_effects.m_pArray[i];
+                fprintf(stderr,"K1_FORCE_SPEED_EFFECT type=%u spell=%d\n",effect->m_subType,effect->m_spellId);
+            }
+            fail("native Force Speed effect missing");
+        }
+        return;
+    }
+    const float multiplier=PlayerMeleeRate()/base;
+    if(std::fabs(multiplier-(1.f+.05f*rank))>.0001f){fail("incorrect swing multiplier");return;}
+    fprintf(stderr,"K1_FORCE_SPEED_RATE_PASS rank=%d multiplier=%.2f\n",rank,multiplier);
+    ticks=0;
+    if(rank<3){++step;return;}
+    std::vector<unsigned long long> effects;
+    for(int i=0;i<player->m_effects.m_count;++i) {
+        const auto* effect=player->m_effects.m_pArray[i];
+        for(int spell:powers)if(effect->m_spellId==spell)effects.push_back(effect->m_effectId);
+    }
+    for(const auto id:effects)player->RemoveEffectById(id);
+    if(ActiveForceSpeedRank(player) || std::fabs(PlayerMeleeRate()-base)>.0001f){fail("rate did not reset");return;}
+    fprintf(stderr,"K1_FORCE_SPEED_RATE_RESET_PASS\n");step=-1;
+}
+void JediDefenseProbe(CSWSCreature* player) {
+    static bool finished=false;
+    if(finished || !sandboxReady)return;
+    finished=true;
+    bool ok=true;
+    auto check=[&](bool pass,const char* test){if(!pass){ok=false;fprintf(stderr,"K1_JEDI_DEFENSE_FAIL %s\n",test);}};
+    if(!EquipFixtureSaber(player) || !K1EngageEnter()){check(false,"engage");return;}
+    const auto facing=player->m_orientation;
+    LoadSandboxNativeCatalog();
+    CSWSCreature* gunner=nullptr;
+    for(int group=0;group<int(sandboxNativeGroups.size());++group) {
+        if(sandboxNativeGroups[group].label!="Calo Nord")continue;
+        CExoString message;
+        gunner=SandboxSpawn(0,false,message,group,0,true);
+        break;
+    }
+    auto* weapon=NativeNpcRightItem(gunner);
+    if(!weapon){check(false,"gunner weapon");return;}
+    auto* area=static_cast<CSWSArea*>(player->GetArea());
+    const auto now=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime();
+    const auto impact=player->m_position+Vector(0,0,1.f)+facing*.25f;
+    NpcPlayback ammo;
+    ammo.gunAmmo=20;ammo.gunRegenAt=now;ammo.gunReleaseAt=now+100000;
+    UpdateNpcGun(ammo,gunner,player,true,now);
+    check(ammo.gunAmmo==20 && ammo.gunRegenAt==now+poiseQuietUs,"volley suppresses refill");
+    ammo.gunReleaseAt=0;ammo.nextAttack=now+2*poiseQuietUs;
+    UpdateNpcGun(ammo,gunner,player,true,now+poiseQuietUs);
+    check(ammo.gunAmmo==20 && ammo.gunRegenAt==now+2*poiseQuietUs,"firing cooldown suppresses refill");
+    UpdateNpcGun(ammo,gunner,player,false,now+2*poiseQuietUs-1);
+    check(ammo.gunAmmo==20,"refill waits for quiet period");
+    UpdateNpcGun(ammo,gunner,player,false,now+2*poiseQuietUs);
+    check(ammo.gunAmmo==21,"refill resumes after quiet period");
+    ammo.gunAmmo=0;ammo.gunRegenAt=now;
+    UpdateNpcGun(ammo,gunner,player,true,now);
+    check(ammo.gunAmmo==1 && ammo.gunRecovering,"exhausted gunner can refill");
+    const int feats[]={FEAT_JEDI_DEFENSE,FEAT_ADVANCED_JEDI_DEFENSE,FEAT_MASTER_JEDI_DEFENSE};
+    for(int feat:feats)player->m_pStats->RemoveFeat(feat);
+    auto& poise=meleePoise[player->m_objectId];
+    const float regularSwingRate=PlayerMeleeRate();
+    state.attacking=true;
+    poise.followupUntil=now+1000000;
+    poise.BeginSwing(++attackSerial,now+999999);
+    check(poise.followupSwing==attackSerial &&
+          std::fabs(PlayerMeleeRate()/regularSwingRate-1.10f)<.0001f,"parry bonus just before deadline");
+    poise.BeginSwing(++attackSerial,now+999999);
+    check(poise.followupSwing==-1 && PlayerMeleeRate()==regularSwingRate,"parry bonus consumed after one swing");
+    poise.followupUntil=now+1000000;
+    poise.BeginSwing(++attackSerial,now+1000000);
+    check(poise.followupSwing==-1 && PlayerMeleeRate()==regularSwingRate,"parry bonus expires at one second");
+    state.attacking=false;
+    auto bolt=[&](int feat){return CombatBolt{gunner->m_objectId,weapon->m_objectId,area->m_objectId,impact,-facing*40.f,now,now+1000000,feat,false};};
+    auto test=[&](int rank,bool guard,int feat,int cost) {
+        state.rightHeld=guard;
+        auto shot=bolt(feat);
+        const int before=poise.percent;
+        const int forceBefore=player->m_pStats->m_nCurrentForcePoints;
+        const auto serial=poise.blockSerial;
+        const bool took=DeflectCombatBolt(shot,player,weapon,area,impact,now);
+        check(JediDefenseRank(player)==rank && took==(cost>0),"rank or guard eligibility");
+        const bool usesForce=rank>=2 && !guard;
+        check(poise.percent==std::max(0,before-(usesForce?0:cost)),"poise spent");
+        check(player->m_pStats->m_nCurrentForcePoints==forceBefore-(usesForce?cost:0),"Force spent");
+        check(poise.blockSerial==serial+(cost>0?1:0),"JKA reaction queued");
+        return shot;
+    };
+    test(0,true,0,0);
+    player->m_pStats->AddFeat(feats[0]);
+    test(1,false,0,0);test(1,true,0,5);test(1,true,FEAT_POWER_BLAST,10);
+    player->m_pStats->AddFeat(feats[1]);
+    player->m_pStats->m_nCurrentForcePoints=20;
+    player->m_pStats->m_nTemporaryForcePoints=0;
+    test(2,false,0,5);test(2,true,0,3);test(2,true,FEAT_MASTER_POWER_BLAST,7);
+    test(2,true,FEAT_IMPROVED_SNIPER_SHOT,7);
+    test(2,false,FEAT_MASTER_POWER_BLAST,10);
+    test(2,false,FEAT_MASTER_POWER_BLAST,0);
+    player->m_pStats->AddFeat(feats[2]);
+    player->m_pStats->m_nCurrentForcePoints=20;
+    test(3,false,0,5);test(3,true,0,3);
+    test(3,false,FEAT_SNIPER_SHOT,10);
+    test(3,true,FEAT_IMPROVED_POWER_BLAST,7);
+    const auto aimed=test(3,true,FEAT_MASTER_SNIPER_SHOT,7);
+    auto* module=g_pAppManager->m_pClientExoApp->GetModule();
+    const auto view=module && module->m_pCamera?module->m_pCamera->GetOrientation():EngageOrbit(nativeCameraHeadHeight);
+    check(dot(normalize(aimed.velocity),-view.zdir())>.9999f,"aimed direction");
+    const int health=gunner->GetCurrentHitPoints(0);
+    ApplyReflectedBolt(aimed,gunner);
+    check(gunner->GetCurrentHitPoints(0)<health,"redirected bolt damage");
+    state.attacking=state.attackRequested=state.holdChain=true;
+    state.chainSwings=2;
+    auto interrupted=bolt(0);
+    const auto swingSerial=attackSerial;
+    const auto blockSerial=poise.blockSerial;
+    const auto beforeSwingDeflect=poise.percent;
+    const auto beforeSwingForce=player->m_pStats->m_nCurrentForcePoints;
+    check(DeflectCombatBolt(interrupted,player,weapon,area,impact,now) &&
+          poise.percent==beforeSwingDeflect && player->m_pStats->m_nCurrentForcePoints==beforeSwingForce-5 &&
+          poise.blockSerial==blockSerial &&
+          state.attacking && state.attackRequested && state.holdChain && state.chainSwings==2 &&
+          attackSerial==swingSerial,"auto deflect preserves swing and combo");
+    state.attacking=state.attackRequested=state.holdChain=false;
+    state.chainSwings=0;
+    poise.percent=3;test(3,true,0,3);
+    check(PoiseBroken(player),"poise break");
+    auto blocked=bolt(0);
+    check(!DeflectCombatBolt(blocked,player,weapon,area,impact,now),"broken guard cannot deflect");
+    state.rightHeld=false;
+    fprintf(stderr,"K1_JEDI_DEFENSE_%s ranks=4 costs=3,5,7,10 aim=1 damage=1 break=1 swing_priority=1 npc_ammo=1 parry_followup=1\n",ok?"PASS":"FAIL");
+}
+void DexterityPoiseProbe(CSWSCreature* player) {
+    static bool done=false,started=false;
+    static long long deadline=0;
+    if(done || !sandboxReady || !player || !HasMeleePoise(player))return;
+    auto* server=g_pAppManager->m_pServerExoApp;
+    const auto now=server->GetWorldTimer()->GetSnapshotTime();
+    if(!started) {
+        const int guardBase=GuardPoiseDamage(player)-StrengthPoiseBonus(player);
+        const int clashBase=ClashPoiseDamage(player)-StrengthPoiseBonus(player);
+        player->m_pStats->SetSTRBase(20);
+        if(StrengthPoiseBonus(player)!=5 || GuardPoiseDamage(player)!=guardBase+5 ||
+           ClashPoiseDamage(player)!=clashBase+5) {
+            fprintf(stderr,"K1_DEX_POISE_FAIL strength poise\n");done=true;return;
+        }
+        player->m_pStats->SetSTRBase(8);
+        if(StrengthPoiseBonus(player)!=-1 || GuardPoiseDamage(player)!=guardBase-1 ||
+           ClashPoiseDamage(player)!=clashBase-1) {
+            fprintf(stderr,"K1_DEX_POISE_FAIL negative strength poise\n");done=true;return;
+        }
+        constexpr float radians=.01745329252f;
+        for(bool moving:{false,true})for(bool walking:{false,true})for(const auto& mode:rangedModes) {
+            const float base=std::tan(RangedSpread(moving,walking,mode.feat)*radians);
+            for(int bonus:{-3,-1,1,4}) {
+                const float radius=std::tan(RangedSpread(moving,walking,mode.feat,bonus)*radians);
+                if(std::fabs(radius/base-(1.f-.05f*bonus))>.0001f) {
+                    fprintf(stderr,"K1_DEX_POISE_FAIL blaster radius\n");done=true;return;
+                }
+            }
+        }
+        for(int bonus=-3;bonus<=5;++bonus) {
+            player->m_pStats->SetDEXBase(10+2*bonus);
+            const int effective=PlayerPoiseDexterity(player);
+            MeleePoise sample;
+            SelectPoiseTiming(sample,false,now,false,0,effective);
+            if(effective!=bonus || PoiseTickInterval(sample)!=100000-bonus*10000 ||
+               PoiseBreakDuration(effective)!=2500000-bonus*100000) {
+                fprintf(stderr,"K1_DEX_POISE_FAIL bonus=%d effective=%d\n",bonus,effective);
+                done=true;return;
+            }
+        }
+        meleePoise[player->m_objectId]=MeleePoise();
+        SpendMeleePoise(player,player->m_objectId,100,"guard_hit");
+        deadline=meleePoise[player->m_objectId].recoverAt;
+        started=true;
+        if(deadline-now!=2000000 || player->m_nState!=EFFECT_STATE_STUNNED) {
+            fprintf(stderr,"K1_DEX_POISE_FAIL stun start duration=%lld state=%d\n",deadline-now,player->m_nState);
+            done=true;
+        }
+        return;
+    }
+    if(now<deadline)return;
+    if(PoiseBroken(player) && now-deadline<500000)return;
+    const auto& poise=meleePoise.at(player->m_objectId);
+    fprintf(stderr,"K1_DEX_POISE_%s modifiers=9 tick_us=%lld stun_ms=2000 recovered=%d spread=1 strength=1\n",
+        !PoiseBroken(player) && player->m_nState==EFFECT_STATE_NONE && poise.percent>=25?"PASS":"FAIL",
+        PoiseTickInterval(poise),poise.percent);
+    done=true;
+}
+void ArmorReductionProbe(CSWSCreature* player) {
+    static bool done=false;
+    if(done || !sandboxReady || !player)return;
+    done=true;
+    for(int defense=0;defense<=50;++defense) {
+        const int expected[]={0,10,15,20,25,30,35,40,45,50};
+        const int tier=defense<15?0:defense>=31?9:1+(defense-15)/2;
+        if(K1ArmorDamage(100,defense)!=100-expected[tier] || K1ArmorDamage(1,defense)!=1) {
+            fprintf(stderr,"K1_ARMOR_REDUCTION_FAIL tier=%d\n",defense);return;
+        }
+    }
+    const auto old=player->m_pStats->m_nACArmorMod;
+    const int base=player->GetArmorClass();
+    const int hp=player->GetCurrentHitPoints(0);
+    auto hit=[&](int defense,bool weapon) {
+        player->m_pStats->m_nACArmorMod=old+defense-base;
+        auto* effect=new CGameEffect(1);
+        effect->m_subType=CSWSEffectListHandler::EFFECT_DAMAGE;
+        effect->m_durationTypeBits=CGameEffect::DURATION_TYPE_INSTANTANEOUS;
+        effect->SetCreator(player->m_objectId);
+        effect->SetNumIntegers(weapon?k1WeaponDamageIndex+1:k1WeaponDamageIndex);
+        if(weapon)effect->SetInteger(k1WeaponDamageIndex,1);
+        for(int i=0;i<15;++i)effect->SetInteger(i,-1);
+        effect->SetInteger(12,10);effect->SetInteger(14,10);
+        effect->SetInteger(19,1);effect->SetInteger(20,1);
+        player->ApplyEffect(effect,0,1);
+        const int lost=hp-player->GetCurrentHitPoints(0);
+        player->SetCurrentHitPoints(hp);
+        return lost;
+    };
+    const int low=hit(14,true),mid=hit(23,true),high=hit(31,true),other=hit(31,false);
+    player->m_pStats->m_nACArmorMod=old;
+    fprintf(stderr,"K1_ARMOR_REDUCTION_%s defense14=%d defense23=%d defense31=%d unmarked=%d\n",
+        low==10 && mid==7 && high==5 && other==10?"PASS":"FAIL",low,mid,high,other);
+}
+void MeleeStanceFeatProbe(CSWSCreature* player) {
+    static bool done=false;
+    if(done || !sandboxReady || !player)return;
+    done=true;
+    bool ok=true;
+    // K1 RemoveFeat on an absent feat drops the last list entry. Guard fixture cleanup.
+    auto removeFeat=[&](unsigned short feat){if(player->m_pStats->m_feats.Contains(feat))player->m_pStats->RemoveFeat(feat);};
+    for(int startingClass:{CLASS_TYPE_SOLDIER,CLASS_TYPE_SCOUT,CLASS_TYPE_SCOUNDREL}) {
+        CSWCLevelUpStats stats;
+        stats.m_nNumClasses=1;
+        stats.m_nExperience=0;
+        stats.SetClass(0,startingClass);
+        stats.SetClassLevel(0,1);
+        CExoArrayList<unsigned int> grants;
+        stats.AddGrantedFeats(&grants);
+        fprintf(stderr,"K1_MELEE_STANCE_GRANT class=%d level=%d power=%d dueling=%d list=%d\n",startingClass,stats.GetLevel(),stats.HasFeat(FEAT_POWER_ATTACK),stats.HasFeat(CSWSCreatureStats::FEAT_DUELING),grants.Contains(FEAT_POWER_ATTACK));
+        ok=ok && stats.HasFeat(FEAT_POWER_ATTACK) && grants.Contains(FEAT_POWER_ATTACK) &&
+            !stats.HasFeat(CSWSCreatureStats::FEAT_DUELING) &&
+            bool(stats.HasFeat(FEAT_AMBIDEXTERITY))==(startingClass==CLASS_TYPE_SOLDIER);
+    }
+    for(int stance=0;stance<5;++stance) {
+        if(stance==3) {ok=ok && MeleeStanceRank(player,3)==0;continue;}
+        const auto& ids=meleeStanceFeats[stance];
+        for(auto feat:{ids.base,ids.improved,ids.master})removeFeat(feat);
+        const int old=redSelection;
+        redSelection=0;
+        if(stance==1 || stance==2) {
+            ok=ok && MeleeStanceRank(player,stance)==0;
+        }
+        const bool dual=stance==4;
+        ok=ok && std::fabs(MeleeFeatRate(.85f,dual,0)-(dual?.40f:.85f))<.00001f;
+        int rank=0;
+        for(auto feat:{ids.base,ids.improved,ids.master}) {
+            player->m_pStats->AddFeat(feat);++rank;
+            fprintf(stderr,"K1_MELEE_STANCE_RANK stance=%d feat=%d rank=%d expected=%d\n",stance,feat,MeleeStanceRank(player,stance),rank);
+            ok=ok && MeleeStanceRank(player,stance)==rank && g_pRules->GetFeat(feat) &&
+                std::fabs(MeleeFeatRate(.85f,dual,rank)/.85f-(1.f+.075f*(rank-1)))<.00001f;
+        }
+        redSelection=old;
+    }
+    // All Critical Strike ranks still train Red, and none unlock Purple.
+    const int savedSelection=redSelection;
+    const bool savedPlayerSelection=playerSelectedStance;
+    redSelection=0;
+    fprintf(stderr,"K1_PURPLE_LOCK_DETAIL initial=%d companion=%d yellow=%d red=%d blue=%d\n",ok,HasCompanionStancePreferences(player),MeleeStanceRank(player,0),MeleeStanceRank(player,1),MeleeStanceRank(player,2));
+    for(int expected:{1,2,0}) {
+        redSelection=NextSingleStance(true,true);
+        fprintf(stderr,"K1_PURPLE_LOCK_DETAIL expected=%d actual=%d\n",expected,redSelection);
+        ok=ok && redSelection==expected && MeleeStanceRank(player,3)==0;
+    }
+    for(bool playerChoice:{false,true}) {
+        redSelection=3;playerSelectedStance=playerChoice;
+        const int selected=SelectedSingleStance();
+        fprintf(stderr,"K1_PURPLE_LOCK_DETAIL player_choice=%d actual=%d\n",playerChoice,selected);
+        ok=ok && selected==0 && !PurpleMode();
+    }
+    redSelection=savedSelection;playerSelectedStance=savedPlayerSelection;
+    fprintf(stderr,"K1_PURPLE_LOCK_%s critical_ranks=3 cycle=yellow,red,blue forced_selection=rejected\n",ok?"PASS":"FAIL");
+    for(auto feat:{meleeStanceFeats[1].base,meleeStanceFeats[1].improved,meleeStanceFeats[1].master})
+        removeFeat(feat);
+    player->m_pStats->AddFeat(FEAT_FLURRY);
+    const int old=redSelection;redSelection=0;
+    fprintf(stderr,"K1_MELEE_STANCE_CYCLE pre=%d flurry=%d critical=%d both=%d only_purple=%d\n",
+        ok,MeleeStanceRank(player,2),MeleeStanceRank(player,1),NextSingleStance(true,true),NextSingleStance(false,true));
+    ok=ok && NextSingleStance(true,true)==2 && NextSingleStance(false,true)==0;
+    redSelection=old;
+    const auto& twoWeapon=meleeStanceFeats[4];
+    for(auto feat:{twoWeapon.base,twoWeapon.improved,twoWeapon.master})removeFeat(feat);
+    for(const char* resource:{"g_w_dblsbr001","g_w_vbrdblswd01"}) {
+        if(!EquipFixtureWeapon(player,resource) || !StaffMode()) {
+            fprintf(stderr,"K1_MELEE_STANCE_STAFF_FAIL equip=%s\n",resource);
+            ok=false;continue;
+        }
+        const float untrained=PlayerMeleeRate();
+        player->m_pStats->AddFeat(twoWeapon.base);
+        const float trained=PlayerMeleeRate();
+        removeFeat(twoWeapon.base);
+        ok=ok && std::fabs(untrained-.40f)<.00001f && std::fabs(trained-1.10f)<.00001f;
+        fprintf(stderr,"K1_MELEE_STANCE_STAFF resource=%s untrained=%.2f trained=%.2f\n",resource,untrained,trained);
+    }
+    fprintf(stderr,"K1_MELEE_STANCE_FEAT_%s classes=3 ranks=3 dual_untrained=.40 staff_untrained=.40 skip_locked=1\n",ok?"PASS":"FAIL");
+}
+void FeatDamageProbe(CSWSCreature* player) {
+    static bool done=false;
+    if(done || !sandboxReady || !player)return;
+    done=true;
+    constexpr unsigned short dueling[]={CSWSCreatureStats::FEAT_DUELING,
+        CSWSCreatureStats::FEAT_ADVANCED_DUELING,CSWSCreatureStats::FEAT_MASTER_DUELING};
+    bool ok=true;
+    for(const char* resource:{"g_w_lghtsbr01","g_w_blstrpstl001"}) {
+        if(!EquipFixtureWeapon(player,resource)) {
+            fprintf(stderr,"K1_FEAT_DAMAGE_FAIL equip=%s\n",resource);return;
+        }
+        auto* stats=player->m_pStats;
+        auto* weapon=NativeNpcRightItem(player);
+        const auto focus=weapon->GetBaseItem()->m_nWeaponFocusFeat;
+        for(auto feat:dueling)stats->RemoveFeat(feat);
+        stats->RemoveFeat(focus);
+        auto* round=player->m_pCombatRound;
+        auto* attack=round->GetAttack(round->m_currentAttack);
+        attack->ClearAttackData();
+        attack->m_bRangedAttack=NpcRangedEquipped(player);
+        attack->m_nWeaponAttackType=CSWSCombatRound::WEAPON_ATTACK_TYPE_ONHAND;
+        const auto sheetAttack=[&] {
+            return attack->m_bRangedAttack?stats->GetRangedAttackBonus(0,0,0):
+                stats->GetMeleeAttackBonus(0,0,0,0);
+        };
+        const int base=stats->GetDamageBonus(player,0,0),toHit=sheetAttack();
+        const int liveToHit=stats->GetAttackModifierVersus(player);
+        for(int rank=0;rank<3;++rank) {
+            stats->AddFeat(dueling[rank]);
+            fprintf(stderr,"K1_FEAT_DAMAGE_DETAIL item=%s rank=%d dmg=%d/%d sheet=%d/%d live=%d/%d\n",resource,rank+1,stats->GetDamageBonus(player,0,0),base,sheetAttack(),toHit,stats->GetAttackModifierVersus(player),liveToHit);
+            ok=ok && stats->GetDamageBonus(player,0,0)==base+rank+1 &&
+                sheetAttack()==toHit && stats->GetAttackModifierVersus(player)==liveToHit;
+        }
+        stats->AddFeat(focus);
+        fprintf(stderr,"K1_FEAT_DAMAGE_DETAIL item=%s focus=%d dmg=%d/%d\n",resource,focus,stats->GetDamageBonus(player,0,0),base);
+        ok=ok && stats->GetDamageBonus(player,0,0)==base+4 &&
+            sheetAttack()==toHit && stats->GetAttackModifierVersus(player)==liveToHit;
+        attack->m_nFeatId=CSWSCreatureStats::FEAT_FORCE_JUMP_ADVANCED;
+        ok=ok && stats->ResolveSpecialAttackAttackBonus(player)==0 &&
+            stats->ResolveSpecialAttackDamageBonus(player)==4;
+        fprintf(stderr,"K1_FEAT_DAMAGE_DETAIL jump=%d/%d\n",stats->ResolveSpecialAttackAttackBonus(player),stats->ResolveSpecialAttackDamageBonus(player));
+        attack->m_nFeatId=CSWSCreatureStats::FEAT_FORCE_JUMP_MASTERY;
+        ok=ok && stats->ResolveSpecialAttackAttackBonus(player)==0 &&
+            stats->ResolveSpecialAttackDamageBonus(player)==8;
+        attack->ClearAttackData();
+    }
+    const auto description=g_pRules->GetFeat(dueling[1])->GetDescriptionText();
+    ok=ok && strstr(description.CStr(),"+2 to damage")!=nullptr;
+    fprintf(stderr,"K1_FEAT_DAMAGE_%s melee=1 blaster=1 dueling=1,2,3 focus=1 force_jump=4,8\n",ok?"PASS":"FAIL");
+}
 void SandboxTick() {
     if(sandboxTogglePending){sandboxTogglePending=false;SandboxToggle();}
     if(!ServerActor() || !ServerActor()->GetArea())return;
-    if(std::getenv("K1_GRENADE_MINE_TEST"))GrenadeMineProbeTick();
+    if(std::getenv("K1_FEAT_DAMAGE_TEST"))FeatDamageProbe(ServerActor());
+    else if(std::getenv("K1_MELEE_STANCE_FEAT_TEST"))MeleeStanceFeatProbe(ServerActor());
+    else if(std::getenv("K1_ARMOR_REDUCTION_TEST"))ArmorReductionProbe(ServerActor());
+    else if(std::getenv("K1_DEX_POISE_TEST"))DexterityPoiseProbe(ServerActor());
+    else if(std::getenv("K1_JEDI_DEFENSE_TEST"))JediDefenseProbe(ServerActor());
+    else if(std::getenv("K1_FORCE_SPEED_RATE_TEST"))ForceSpeedRateProbe(ServerActor());
+    else if(std::getenv("K1_NAMED_NPC_SPAWN_TEST"))NamedNpcSpawnProbeTick();
+    else if(std::getenv("K1_CREATURE_SPAWN_TEST"))CreatureSpawnProbeTick();
+    else if(std::getenv("K1_DROID_GUNNER_TEST"))DroidGunnerProbeTick();
+    else if(std::getenv("K1_NATIVE_DROID_SPAWN_TEST"))NativeDroidSpawnProbeTick();
+    else if(std::getenv("K1_DROID_PURSUIT_TEST"))DroidPursuitProbeTick();
+    else if(std::getenv("K1_GRENADE_MINE_TEST"))GrenadeMineProbeTick();
     else if(std::getenv("K1_ENGAGE_MELEE_HIT_TEST"))MeleeHitProbeTick();
     else if(std::getenv("K1_ENGAGE_NPC_POLICY_TEST"))NpcCombatPolicyProbeTick();
     else if(std::getenv("K1_ENGAGE_ARMOR_TEST"))ArmorProbeTick();
@@ -8513,12 +11344,16 @@ void SandboxTick() {
     else if(std::getenv("K1_YELLOW_NATIVE_GAIT_TEST"))YellowNativeGaitProbeTick();
     else if(std::getenv("K1_ENGAGE_SANDBOX_DUAL_TEST"))SandboxDualProbeTick();
     else if(std::getenv("K1_ENGAGE_SANDBOX_TEST"))SandboxProbeTick();
+    auto* module = g_pAppManager->m_pClientExoApp->GetModule();
+    if (module && K1IsSandboxModule(module->m_sModuleName) && K1EngageArenaLoadoutActive())
+        sandboxSession = true;
     if(!sandboxReady && sandboxSession && K1EngageArenaLoadoutActive())sandboxReady=true;
     if(!sandboxReady)return;
     if(std::getenv("K1_PORTABLE_SMOKE")) {
         static bool checked=false;
-        if(!checked){checked=true;const bool ok=PurpleMode() && !StaffMode() && !DualMode() && !strcmp(PlayerRigResource(),"k1japurp");
-            fprintf(stderr,"K1_PORTABLE_PURPLE_%s rig=%s rate=%g\n",ok?"PASS":"FAIL",PlayerRigResource(),PlayerMeleeRate());}
+        if(!checked){checked=true;const bool ok=!PurpleMode() && MeleeStanceRank(ServerActor(),3)==0 &&
+                !StaffMode() && !DualMode() && !strcmp(PlayerRigResource(),"k1jarig");
+            fprintf(stderr,"K1_PORTABLE_PURPLE_LOCK_%s rig=%s rate=%g\n",ok?"PASS":"FAIL",PlayerRigResource(),PlayerMeleeRate());}
     }
     if(std::getenv("K1_PORTABLE_MODEL_TEST")) {
         static bool tested=false;
@@ -9116,7 +11951,8 @@ void PoiseProbeTick(int& phase,int& ticks,CSWSCreature* player,CSWSCreature* npc
         began=now;exposedHit=false;phase=72;ticks=0;return;
     }
     if(phase==72) {
-        if(now-began<2500000 && defender->m_nState!=EFFECT_STATE_STUNNED) {fail("native_stun_ended_early");return;}
+        const auto stunDuration=PoiseBreakDuration(PlayerPoiseDexterity(defender));
+        if(now-began<stunDuration && defender->m_nState!=EFFECT_STATE_STUNNED) {fail("native_stun_ended_early");return;}
         auto* client=defender->GetClientCreature();auto* body=client->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1);
         // Native ambient state2 maps to10058 in CSWSCreature::SetAnimation.
         const auto clip=client->GetAnimationBase()->GetAnimationName(10058);
@@ -9129,14 +11965,14 @@ void PoiseProbeTick(int& phase,int& ticks,CSWSCreature* player,CSWSCreature* npc
         if(trial==2 && !planningTested && ticks>=10) {
             K1EngagePauseInput();planningTested=true;phase=77;ticks=0;return;
         }
-        if(!exposedHit && trial>=2 && now-began>=poiseStunUs-600000) {
+        if(!exposedHit && trial>=2 && now-began>=stunDuration-600000) {
             if(!ContactDamage(attacker,defender)) {fail("exposed_contact");return;}
             exposedHit=true;
         }
         if(!PoiseBroken(defender)) {
             if(nativeSamples<2 || meleePoise[defender->m_objectId].percent!=25 ||
                 (trial<2?defender->GetCurrentHitPoints(0)!=health:defender->GetCurrentHitPoints(0)>=health) ||
-                now-began<2500000 || defender->m_nState!=EFFECT_STATE_NONE) {fail("recovery_or_vulnerability");return;}
+                now-began<stunDuration || defender->m_nState!=EFFECT_STATE_NONE) {fail("recovery_or_vulnerability");return;}
             fprintf(stderr,"K1_POISE_RECOVERY_PASS actor=%llu trial=%d samples=%d elapsed_us=%lld percent=25 vulnerable=%d\n",
                 defender->m_objectId,trial,nativeSamples,now-began,trial>=2);
             recoveryObserved=now;recoveryDeadline=meleePoise[defender->m_objectId].nextTick;
@@ -9680,8 +12516,9 @@ void StaffContactProbeTick(int& phase,int& ticks,CSWSCreature* player,CSWSCreatu
         if(swings==4 && !state.attacking && ++idleFrames>=20) {
             K1EngageMouse(true,false);
             const auto& p=meleePoise[player->m_objectId];
-            if(!p.staffTiming || PoiseQuietInterval(p)!=2500000 || PoiseTickInterval(p)!=500000) {fail("live_staff_clock");return;}
-            fprintf(stderr,"K1_STAFF_BALANCE_PASS rate=1.10 chain=4 hold=1 npc_rate=0.85 yellow_rate=1 quiet_us=2500000 tick_us=500000\n");
+            if(!p.staffTiming || PoiseQuietInterval(p)!=2500000 ||
+               PoiseTickInterval(p)!=std::max(minimumPoiseTickUs,500000-PlayerPoiseDexterity(player)*10000LL)) {fail("live_staff_clock");return;}
+            fprintf(stderr,"K1_STAFF_BALANCE_PASS rate=1.10 chain=4 hold=1 npc_rate=0.85 yellow_rate=1 quiet_us=2500000 tick_us=%lld\n",PoiseTickInterval(p));
             const int playerHP=player->GetCurrentHitPoints(0),enemyHP=enemy->GetCurrentHitPoints(0);
             meleePoise[player->m_objectId].percent=100;meleePoise[enemy->m_objectId].percent=50;
             ApplySuccessfulParry(player,enemy);
@@ -9702,8 +12539,8 @@ void StaffContactProbeTick(int& phase,int& ticks,CSWSCreature* player,CSWSCreatu
         if(p.percent>expected) {
             if(p.percent!=expected+1 || now<recoveryTick || now-recoveryTick>100000){fail("staff_regen_cadence");return;}
             if(phase==704) {recoveryTick=p.nextTick;phase=705;ticks=0;return;}
-            if(now-recoveryStart<3000000){fail("staff_recovery_delay");return;}
-            fprintf(stderr,"K1_STAFF_REGEN_LIVE_PASS quiet_us=2500000 tick_us=500000 percent=52 elapsed_us=%lld\n",now-recoveryStart);
+            if(now-recoveryStart<PoiseQuietInterval(p)+PoiseTickInterval(p)){fail("staff_recovery_delay");return;}
+            fprintf(stderr,"K1_STAFF_REGEN_LIVE_PASS quiet_us=2500000 tick_us=%lld percent=52 elapsed_us=%lld\n",PoiseTickInterval(p),now-recoveryStart);
             if(std::getenv("K1_ENGAGE_FORCE_CONTACT_TEST")){phase=706;ticks=0;return;}
             fprintf(stderr,"K1_STAFF_CONTACT_PASS beams=2 repeated=1 unpowered=1 windup=1 recovery=1 native_damage=1 directions=3 extended_tail=1\n");
             phase=-1;quit();return;
@@ -9838,7 +12675,7 @@ void StaffContactProbeTick(int& phase,int& ticks,CSWSCreature* player,CSWSCreatu
             auto a=sceneMeleeContacts[queued],b=sceneMeleeContacts[queued+1];
             ok=a.blade!=b.blade && !a.poiseOnly && b.poiseOnly && ok;
             ResolveMeleeContacts({a,a,b,b},now);
-            ok=meleePoise[enemy->m_objectId].percent==78 && enemy->GetCurrentHitPoints(0)==hp && meleeDamageContacts==damageBefore && ok;
+            ok=meleePoise[enemy->m_objectId].percent==100-2*GuardPoiseDamage(player) && enemy->GetCurrentHitPoints(0)==hp && meleeDamageContacts==damageBefore && ok;
             TraceStaffBlades(actor,StaffContactEnd(direction)-.005f);
             ok=sceneMeleeContacts.size()==queued+2 && ok;
         }
@@ -9948,7 +12785,7 @@ bool NpcStaffContract(NpcPlayback& npc,CSWSCreature* player,CSWSCreature* enemy)
     const int hp=player->GetCurrentHitPoints(0);
     const bool first=K1EngageGuardContact(enemy->m_objectId,player->m_objectId);
     const bool second=K1EngageGuardContact(enemy->m_objectId,player->m_objectId);
-    ok=ok && first && second && meleePoise[player->m_objectId].percent==78 && player->GetCurrentHitPoints(0)==hp;
+    ok=ok && first && second && meleePoise[player->m_objectId].percent==100-2*GuardPoiseDamage(enemy) && player->GetCurrentHitPoints(0)==hp;
     player->SetOrientation(facing);
     NotePoiseActivity(enemy,"staff_npc_contract");
     ok=ok && meleePoise[enemy->m_objectId].staffTiming && PoiseTickInterval(meleePoise[enemy->m_objectId])==500000;

@@ -118,27 +118,32 @@ bool NpcCutModelCheck(const CutDefinition& d,int& samples,float& gap) {
 int NpcDismemberProbeTick() {
     if(!std::getenv("K1_ENGAGE_NPC_CUT_TEST"))return 1;
     static std::vector<int> rows,liveRows;static int index=0,liveIndex=0,ticks=0,samples=0;
+    static size_t bodyCount=0;
     static float gap=0;static bool initialized=false,modelsDone=false,done=false;
     static unsigned long long live=OBJECT_INVALID,cutClient=OBJECT_INVALID;static bool applied=false;
     if(done)return 1;
     auto fail=[&](const char* why){fprintf(stderr,"K1_NPC_CUT_FAIL model=%d live=%d reason=%s\n",index,liveIndex,why);return -1;};
     if(!initialized) {
         initialized=true;SandboxSetAi(false);
+        const bool namedWrists=std::getenv("K1_NAMED_NPC_WRIST_TEST")!=nullptr;
         std::set<std::string> bodies;
         for(int i=0;i<int(CutDefinitions().size());++i) {
             const auto& d=CutDefinitions()[i];if(_strnicmp(d.retained.c_str(),"k1c",3))continue;
+            if(namedWrists && ((d.body!="n_calonord" && d.body!="n_admrlsaulkar") || (d.code!="rh" && d.code!="lh")))continue;
             rows.push_back(i);bodies.insert(d.body);
             if(npcCutWitnesses.count(d.body))liveRows.push_back(i);
             if(!_stricmp(d.body.c_str(),"n_tusken") && (d.code=="rl" || d.code=="ll"))return fail("tusken_legs_enabled");
         }
-        if(rows.size()!=334 || bodies.size()!=42 || npcCutWitnesses.empty())return fail("catalog_count");
+        bodyCount=bodies.size();
+        if(namedWrists ? bodyCount!=2 || rows.size()!=4 || liveRows.size()!=4 :
+            !bodies.count("n_tusken") || rows.size()!=bodyCount*8-2 || npcCutWitnesses.empty())return fail("catalog_count");
     }
     if(index<int(rows.size())) {
         const auto& d=CutDefinitions()[rows[index]];
         if(!NpcCutModelCheck(d,samples,gap)){fprintf(stderr,"K1_NPC_CUT_MODEL_FAIL body=%s cut=%s gap=%g\n",d.body.c_str(),d.code.c_str(),gap);return fail("posed_model");}
         fprintf(stderr,"K1_NPC_CUT_PAIR_PASS body=%s cut=%s\n",d.body.c_str(),d.code.c_str());++index;return 0;
     }
-    if(!modelsDone){modelsDone=true;fprintf(stderr,"K1_NPC_CUT_MODELS_PASS bodies=42 pairs=334 models=668 death_samples=%d maximum_gap=%g tusken_legs=0\n",samples,gap);}
+    if(!modelsDone){modelsDone=true;fprintf(stderr,"K1_NPC_CUT_MODELS_PASS bodies=%zu pairs=%zu models=%zu death_samples=%d maximum_gap=%g tusken_legs=0\n",bodyCount,rows.size(),rows.size()*2,samples,gap);}
     auto* server=g_pAppManager->m_pServerExoApp;
     if(liveIndex<int(liveRows.size())) {
         const int row=liveRows[liveIndex];const auto& d=CutDefinitions()[row];

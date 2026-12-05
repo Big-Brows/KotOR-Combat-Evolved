@@ -1,5 +1,3 @@
-# Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-# Updated for compact model loading on 2026-11-24; see docs/LOCAL_CHANGES.md.
 cmake_minimum_required(VERSION 3.21)
 cmake_policy(SET CMP0141 NEW)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "")

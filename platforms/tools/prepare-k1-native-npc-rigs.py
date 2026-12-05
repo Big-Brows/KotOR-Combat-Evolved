@@ -166,6 +166,29 @@ def partition(model):
     return report
 
 
+def catalog_body_resources(catalog):
+    return {value.lower() for entry in catalog['coverage'] if not entry.get('creature') and not entry.get('droid')
+            for key, value in entry['appearance_data'].items()
+            if value and (key == 'race' or key.startswith('model') and len(key) == 6)}
+
+
+def finger_skin_signature(model):
+    def finger(name):
+        return any(token in name.lower() for token in ('fngr', 'finger', 'thumb'))
+
+    hierarchy, influences = {}, set()
+    for node in nodes(model.root_node):
+        if finger(node.name) and node.parent:
+            hierarchy[node.name.lower()] = node.parent.name.lower()
+        if node.nodetype != 'SKIN':
+            continue
+        for position, weights in zip(node.verts, node.weights):
+            if any(finger(bone) and weight > .001 for bone, weight in weights):
+                influences.add((tuple(round(value, 5) for value in position),
+                    tuple(sorted((bone.lower(), round(weight, 4)) for bone, weight in weights if weight > .001))))
+    return hierarchy, influences
+
+
 def main(config=None):
     subprocess.run(['git', '-C', str(REPO), 'check-ignore', '--quiet', str(OUT / 'assets')], check=True)
     catalog = json.loads((OUT / 'catalog-report.json').read_text()) if not config else None
@@ -175,12 +198,7 @@ def main(config=None):
         'platforms/out/k1-engage-prototype/dark-jedi/inspect-owned.py')
     owned = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(owned)
-    bodies = set()
-    for entry in catalog['coverage'] if catalog else []:
-        for key, value in entry['appearance_data'].items():
-            if value and (key == 'race' or key.startswith('model') and len(key) == 6):
-                bodies.add(value.lower())
-    if config:bodies=set(config['bodies'])
+    bodies = set(config['bodies']) if config else catalog_body_resources(catalog)
     assets.mkdir(exist_ok=True)
     protected = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in PROFILE.glob('*.md*')}
     donors = {style: MdlReader(str(PROFILE / (name + '.mdl'))).load() for style, name in
@@ -205,7 +223,8 @@ def main(config=None):
         if os.environ.get('K1_NATIVE_NPC_ONLY_BODY') and body != os.environ['K1_NATIVE_NPC_ONLY_BODY']:
             continue
         for ext, typ in [('.mdl', 2002), ('.mdx', 3008)]:
-            (source / (body + ext)).write_bytes(owned.resource(body, typ))
+            supplied = Path(config['source_dir']) / (body + ext) if config and 'source_dir' in config else None
+            (source / (body + ext)).write_bytes(supplied.read_bytes() if supplied else owned.resource(body, typ))
         model = MdlReader(str(source / (body + '.mdl'))).load()
         original = nodes(model.root_node)
         rename = {n.name: canonical.get(n.name.lower(), n.name) for n in original}
@@ -213,6 +232,7 @@ def main(config=None):
             n.name = rename[n.name]
             if n.nodetype == 'SKIN':
                 n.weights = [[[rename.get(b, b), w] for b, w in ww] for ww in n.weights]
+        native_fingers = finger_skin_signature(model)
         lookup = {n.name: n for n in original}
         # Native Gamorreans name the right attachment weapondummy. Keep that
         # original hook and add the controller's unweighted semantic alias.
@@ -223,6 +243,9 @@ def main(config=None):
             hook.position=copy.deepcopy(native_hook.position)
             hook.orientation=copy.deepcopy(native_hook.orientation)
             lookup['rhand']=hook;original.append(hook)
+        if config and config.get('skip_incompatible', False) and not required <= set(lookup):
+            print('Skipping incompatible stance skeleton:', body, flush=True)
+            continue
         assert required <= set(lookup), (body, required - set(lookup))
         before_world = worlds(model)
         # Rakata omit a head attachment hook: add an unweighted hook at their
@@ -356,6 +379,7 @@ def main(config=None):
             path = assets / (resource + '.mdl')
             MdlWriter(str(path), model, False, False, False).save()
             back = MdlReader(str(path)).load()
+            assert finger_skin_signature(back) == native_fingers, (body, style, 'finger hierarchy or skin weights changed')
             skin_bind_error = maximum_skin_bind_error(back)
             assert skin_bind_error < .00002, (body, style, 'exported skin bind error', skin_bind_error)
             assert len(back.animations) == len(donor.animations)

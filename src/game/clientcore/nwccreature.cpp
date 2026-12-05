@@ -1,6 +1,7 @@
 #define K1_AURORA_LIST  // K1: the line-of-sight hit lists grow from 8
 #include "k2stdint.h"
 #include "port/k1engage.h"
+#include "port/k1modern.h"
 #include "nwccreature.h"
 #include "nullname.h"
 #include "CExoArrayListImpl.h"
@@ -5408,6 +5409,9 @@ char CSWCCreature::GetReticlePoint(Vector& v) {
 // back to the looping animation when stationary, drives fire-and-forget animations and applies the
 // idle and injured corrections.
 void CSWCCreature::AnimationUpdate() {
+#if KOTOR1 && defined(K2_UI_PC)
+    if(K1EngageOwnsNpcGait(this)) return;
+#endif
     if (AnimationStationary(m_currentAnimation) == 0) {
         CSWSCreature* pServerCreature = 0;
         if (GetServerObject())
@@ -9120,6 +9124,10 @@ void CSWCCreature::TurnOffShadows() {
 // are pending or combat is engaged. The animation's speed and the lean sign pick the drive, idle or
 // walk/run animation, and its own length normalizes the playback speed.
 void CSWCCreature::DriveAnimationUpdate() {
+#if KOTOR1 && defined(K2_UI_PC)
+    if (K1EngageRangedGait(this) || K1EngageOwnsNpcGait(this))
+        return;
+#endif
     if (AnimationDialog(m_currentAnimation) != 0)
         return;
     if (g_pAppManager->m_pServerExoApp != 0 && GetServerObject() != 0) {
@@ -9150,6 +9158,11 @@ void CSWCCreature::DriveAnimationUpdate() {
         }
     }
     float fScale = m_pCreatureAppearance->m_fDriveMaxSpeed;
+    bool modernWalk = false;
+#if KOTOR1 && defined(K2_UI_PC)
+    modernWalk = K1ModernExploring() && K1ModernWalkHeld() &&
+        this == g_pAppManager->m_pClientExoApp->GetPlayerCreature();
+#endif
     g_pAppManager->m_pClientExoApp->GetSWParty();  // Result discarded.
 #if KOTOR1  // K1: no feat exemption
     if ((m_nActivityFlags & 1) != 0 && m_swAnimationSpeed > m_pCreatureAppearance->m_walkSpeed) {
@@ -9207,8 +9220,13 @@ void CSWCCreature::DriveAnimationUpdate() {
         }
         if (m_fSWStrafeSpeed == 0.0f) {
             m_animationSpeed = m_swAnimationSpeed / fScale;
-            m_nSWAnimation = SERVER_ANIMATION_RUN;
-            SetAnimation(SERVER_ANIMATION_RUN, 0, 0);
+            unsigned short backwardGait = SERVER_ANIMATION_RUN;
+#if KOTOR1 && defined(K2_UI_PC)
+            if (K1ModernExploring() && (modernWalk || -m_swAnimationSpeed <= fScale * DriveWalkThreshold))
+                backwardGait = SERVER_ANIMATION_WALK;
+#endif
+            m_nSWAnimation = backwardGait;
+            SetAnimation(backwardGait, 0, 0);
             return;
         }
     }
@@ -9225,7 +9243,7 @@ void CSWCCreature::DriveAnimationUpdate() {
 drive:
     {
         float fSpeed;
-        if (m_swAnimationSpeed > fScale * DriveWalkThreshold) {
+        if (!modernWalk && m_swAnimationSpeed > fScale * DriveWalkThreshold) {
             if (m_bInParty != 0 && GetServerObject() != 0) {
                 CSWSCreature* pServer = static_cast<CSWSCreature*>(GetServerObject()->AsSWSCreature());
                 if (pServer != 0 && pServer->IsInjured() != 0 &&

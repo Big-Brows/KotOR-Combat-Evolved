@@ -371,7 +371,9 @@ public:
     unsigned char m_bHonorIgnoreHitCheck;
     unsigned char m_bSkipRooms;
     unsigned char m_bIncludeEffects;
-    char _pad79[0x80-0x79];
+    unsigned char m_bIncludeRoomMeshes;
+    unsigned char m_bSkipCameraLightShafts;
+    char _pad7b[0x80-0x7b];
 
     // m_nMaterialMask and m_nHitMaterialBit hold one bit per walkmesh surface material; material
     // 30 is the trigger surface.
@@ -384,6 +386,10 @@ public:
 
     CHitInfo(int a, int b, int c);
     void Reset(int a, int b, int c);
+    void ResetCameraTrace() {
+        Reset(0, kMaterialAllButTrigger, 0);
+        m_bSkipCameraLightShafts = 1;
+    }
     void ClearOutput();
     ~CHitInfo() __attribute__((used)) {}
 };

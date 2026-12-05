@@ -1,5 +1,7 @@
 #include "swguimainchargen.h"
 #include "swgui.h"
+#include "guiingame.h"
+#include "swguiingame.h"
 #include "swguiclassselection.h"
 #include "nwccreature.h"
 #include "nwccreaturestats.h"
@@ -169,6 +171,18 @@ void CSWGuiMainCharGen::ClearFeats()
 
 void CSWGuiMainCharGen::BeginPlayGame()
 {
+#if KOTOR1 && defined(K2_UI_PC)
+    if (m_pClassSelection->IsSandboxPreview()) {
+        auto* box = g_pAppManager->m_pClientExoApp->GetInGameGui()->m_pSoloModeQueryBox;
+        box->SetAllowCancel(0);
+        box->SetCallback(0, 0, 0);
+        box->SetMessage(CExoString("Choose Tatooine > Dune Sea in the Dune Sea preview to play."));
+        m_pGuiManager->AddPanel(box, 1, 1);
+        if (std::getenv("K1_SANDBOX_MENU_TEST"))
+            fprintf(stderr, "K1_SANDBOX_PREVIEW_PLAY_MESSAGE\n");
+        return;
+    }
+#endif
     RemoveSubPanels();
     m_pClassSelection->BeginPlayGame();
 }

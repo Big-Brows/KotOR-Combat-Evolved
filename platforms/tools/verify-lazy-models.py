@@ -1,4 +1,3 @@
-# Updated for compact model loading on 2026-11-24; see docs/LOCAL_CHANGES.md.
 """Exact-byte stream checks and malformed-input tests in ignored local storage."""
 from pathlib import Path
 import argparse, hashlib, importlib.util, json, shutil, subprocess, struct, time

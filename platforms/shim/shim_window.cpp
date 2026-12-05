@@ -1,4 +1,3 @@
-// Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
 // Win32 windows, messages, device contexts, pixel formats, WGL and display modes on SDL2.
 //
 // Model, after the stock Mac build's HWND_Mac/HDC_Mac: an HWND is a K2Window wrapping one

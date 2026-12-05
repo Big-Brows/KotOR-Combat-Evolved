@@ -1,4 +1,10 @@
 #include "k2stdint.h"
+#if KOTOR1 && defined(K2_UI_PC)
+#include "nwclass.h"
+#include "nwcreaturelevelstats.h"
+#include "serverexoapp.h"
+#include "k1sandboxmodule.h"
+#endif
 #include "Achievements.h"
 #include "nwccreature.h"
 #include "nwscreature.h"
@@ -69,6 +75,56 @@ float DegToRad(float degrees);
 #include "serverexoapp.h"
 
 #include "appmanager.h"
+#if KOTOR1 && defined(K2_UI_PC)
+#include "exobase.h"
+#include "k1sandboxsaves.h"
+
+namespace {
+void RestoreSandboxCompanionBasics(CSWSCreature& companion, int slot)
+{
+    auto& stats = *companion.m_pStats;
+    stats.AddFeat(FEAT_POWER_ATTACK);
+    const auto classId = stats.GetClass(0);
+    auto& startingClass = g_pRules->m_paClasses[classId];
+    for (unsigned int i = 0; i < startingClass.m_nNumGrantedFeats; ++i) {
+        const auto& grant = startingClass.m_paGrantedFeats[i];
+        if (grant.m_nFeatList == 0 && grant.m_nLevel == 1)
+            stats.AddFeat(grant.m_nFeat);
+    }
+    if (CSWClass::IsJedi(classId)) {
+        stats.AddFeat(FEAT_WEAPON_PROFICIENCY_LIGHTSABER);
+        stats.AddFeat(FEAT_JEDI_DEFENSE);
+        stats.AddFeat(CSWSCreatureStats::FEAT_JEDI_SENSE);
+        if (stats.m_nBaseForcePoints < startingClass.m_nForcePointGain) {
+            stats.m_nBaseForcePoints = startingClass.m_nForcePointGain;
+            stats.m_nCurrentForcePoints = companion.GetMaxForcePoints();
+        }
+    }
+    if (slot == 0 && !stats.HasFeat(FEAT_BATTLE_MEDITATION))
+        stats.AddFeat(FEAT_BATTLE_MEDITATION);
+    if (slot != 8) return;
+
+    stats.AddFeat(CSWSCreatureStats::FEAT_WOOKIEE_TOUGHNESS);
+    stats.AddFeat(FEAT_WEAPON_PROFICIENCY_BLASTER_RIFLE);
+    stats.AddFeat(FEAT_WEAPON_PROFICIENCY_MELEE_WEAPONS);
+    const CExoString loadout("K1_SB_ZAALBAR_GEAR");
+    if (companion.m_scriptVars.MatchIndex(loadout, CSWSScriptVarTable::VARTYPE_INTEGER, 0))
+        return;
+    unsigned int weaponSlot = CSWInventory::SLOT_RIGHTWEAPON;
+    if (!companion.m_pInventory->GetItemInSlot(weaponSlot)) {
+        auto* bowcaster = new CSWSItem(OBJECT_INVALID);
+        if (!bowcaster->LoadFromTemplate(CResRef("g_w_bowcstr001")) ||
+            companion.CanEquipItem(bowcaster, &weaponSlot, 0, 1, 0) == CSWSCreature::CAN_EQUIP_NO) {
+            delete bowcaster;
+            return;
+        }
+        bowcaster->SetPossessor(companion.m_objectId, 1, 0, OBJECT_INVALID);
+        companion.EquipItem(weaponSlot, bowcaster, 1, 1, 0);
+    }
+    companion.m_scriptVars.SetInt(loadout, 1, 0);
+}
+}
+#endif
 
 extern unsigned long long g_nCurrentSessionStartFILETIME;
 
@@ -2020,7 +2076,11 @@ void CSWPartyTable::DistributeExperience(int xp, int flag)
         {
             pCreature->m_sTag.CStr();  // sic: return value unused (leftover from a debug print?)
             pCreature->ReceiveExperience(xp);
-            if (g_pAppManager->m_pClientExoApp->GetClientOptions()->m_bAutoLevelUpNPCs &&
+            if (
+#if KOTOR1 && defined(K2_UI_PC)
+                !K1IsSandboxModule(g_pAppManager->m_pServerExoApp->GetModuleName()) &&
+#endif
+                g_pAppManager->m_pClientExoApp->GetClientOptions()->m_bAutoLevelUpNPCs &&
                 pCreature->m_pStats->CanLevelUp() != 0)
                 pCreature->m_pStats->AutoLevelup(1);
         }
@@ -2440,6 +2500,14 @@ unsigned long long CSWPartyTable::GetNPCObject(int index, int create, int notify
 
     RemoveGameInProgress();
 
+#if KOTOR1 && defined(K2_UI_PC)
+    if (K1IsSandboxModule(g_pAppManager->m_pServerExoApp->GetModuleName()))
+        RestoreSandboxCompanionBasics(*pCreature, index);
+    else if (index==0 && pCreature->m_sTag.CompareNoCase("Bastila") &&
+             !pCreature->m_pStats->HasFeat(FEAT_BATTLE_MEDITATION))
+        pCreature->m_pStats->AddFeat(FEAT_BATTLE_MEDITATION);
+#endif
+
     if (notify != 0)
     {
         short liveness = pCreature->GetCurrentHitPoints(0);
@@ -2615,7 +2683,11 @@ unsigned long long CSWPartyTable::SpawnNPC(int index, int usePos, const Vector& 
             pCreature->ReceiveExperience(m_nXPPool - static_cast<int>((static_cast<float>(earnedGap) / static_cast<float>(percent)) * 100.0f));
 
             CClientOptions* pOptions = g_pAppManager->m_pClientExoApp->GetClientOptions();
-            if (pOptions->m_bAutoLevelUpNPCs && pCreature->m_pStats->CanLevelUp() != 0)
+            if (
+#if KOTOR1 && defined(K2_UI_PC)
+                !K1IsSandboxModule(pServerApp->GetModuleName()) &&
+#endif
+                pOptions->m_bAutoLevelUpNPCs && pCreature->m_pStats->CanLevelUp() != 0)
                 pCreature->m_pStats->AutoLevelup(1);
         }
 #if !KOTOR1
@@ -2850,6 +2922,77 @@ int CSWPartyTable::SwitchPlayerCharacter(int index)
 // at the real player, rebuilds the shared item repository from the in-progress inventory
 // when one is present, defaults the save-table name to the player's full name, then re-runs
 // the inventory transfer and the clothing force-equip for the player and every roster slot.
+#if KOTOR1 && defined(K2_UI_PC)
+void CSWPartyTable::PrepareSandboxCompanions()
+{
+    static const char* const templates[NUM_NPCS] = {
+        "p_bastilla", "p_cand", "p_carth", "p_hk47", "p_jolee",
+        "p_juhani", "p_mission", "p_t3m4", "p_zaalbar"
+    };
+    for (int i = 0; i < NUM_NPCS; ++i) {
+        if (GetIsNPCAvailable(i))
+            continue;
+        CSWSCreature companion(OBJECT_INVALID, 0);
+        if (!companion.LoadFromTemplate(CResRef(templates[i]), 0))
+            continue;
+        if (i == 4 || i == 5) {
+            companion.m_bForceEquipClothing = 1;
+            companion.ForceEquipClothing();
+        }
+        auto* stats = companion.m_pStats;
+        auto& startingClass = g_pRules->m_paClasses[stats->GetClass(0)];
+        stats->SetClassLevel(0, 1);
+        stats->ClearFeats();
+        for (unsigned char skill = 0; skill < g_pRules->m_nNumSkills; ++skill)
+            stats->SetSkillRank(skill, std::min(2, static_cast<int>(stats->GetSkillRank(skill, 0, 1))));
+        while (stats->GetNumberKnownSpells(0, 0) > 2)
+            stats->RemoveKnownSpell(0, stats->GetKnownSpell(0, 0, stats->GetNumberKnownSpells(0, 0) - 1));
+        companion.m_hitPoints = startingClass.m_nHitDie;
+        companion.SetCurrentHitPoints(companion.GetMaxHitPoints(1));
+        stats->m_nBaseForcePoints = startingClass.m_nForcePointGain;
+        stats->m_nCurrentForcePoints = companion.GetMaxForcePoints();
+        auto* first = stats->m_levelStats.m_pArray[0];
+        first->m_nClass = stats->GetClass(0);
+        first->m_nHitPointGain = startingClass.m_nHitDie;
+        first->m_nForcePointGain = startingClass.m_nForcePointGain;
+        stats->m_nExperience = g_pRules->m_aExpTable[19];
+        RestoreSandboxCompanionBasics(companion, i);
+        if (AddNPC(i, &companion))
+            SetNPCSelectability(i, 1);
+        else
+            m_npcAvailable[i] = 0;
+    }
+    m_bShowReturn = 0;
+}
+
+int CSWPartyTable::RevertSandboxCompanion(int index, bool reset)
+{
+    if (!K1IsSandboxModule(g_pAppManager->m_pServerExoApp->GetModuleName()))
+        return -1;
+    auto* companion = g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(GetNPCObject(index, 1, 0));
+    if (!companion)
+        return -1;
+    auto* stats = companion->m_pStats;
+    companion->ClearAllActions(1);
+    while (stats->GetLevel(0) > 1 && stats->m_levelStats.m_count == stats->GetLevel(0)) {
+        auto* previous = stats->m_levelStats.m_pArray[stats->m_levelStats.m_count - 1];
+        const auto force = previous->m_nForcePointGain;
+        stats->LevelDown(previous);
+        stats->m_nBaseForcePoints -= std::min<unsigned short>(stats->m_nBaseForcePoints, force);
+        const auto maxForce = companion->GetMaxForcePoints();
+        if (stats->m_nCurrentForcePoints > maxForce)
+            stats->m_nCurrentForcePoints = maxForce;
+        stats->m_nSkillPoints = stats->m_levelStats.m_pArray[stats->m_levelStats.m_count - 1]->m_nSkillPoints;
+        if (!reset)
+            break;
+    }
+    RestoreSandboxCompanionBasics(*companion, index);
+    stats->UpdateCombatInformation();
+    SaveMember(index, 0);
+    return stats->GetLevel(0);
+}
+#endif
+
 void CSWPartyTable::CreateParty()
 {
 #if KOTOR1
@@ -2857,6 +3000,31 @@ void CSWPartyTable::CreateParty()
     // load-from-save flag is re-read per member, and there are no puppets or save-table name.
     if (m_bPartyCreated != 0)
         return;
+#if defined(K2_UI_PC)
+    bool restoringSandboxParty = false;
+    if (K1IsSandboxModule(g_pAppManager->m_pServerExoApp->GetModuleName())) {
+        auto& pending = K1SandboxSaves::PendingParty();
+        restoringSandboxParty = pending.active;
+        for (const auto& resource : pending.resources) {
+            CExoFile output(CExoString("GAMEINPROGRESS:") + resource.name, resource.type, CExoString("wb"));
+            if (output.FileOpened() &&
+                output.Write(resource.bytes.data(), 1, static_cast<unsigned int>(resource.bytes.size())) ==
+                    resource.bytes.size() && resource.type == RESTYPE_UTC) {
+                const int index = resource.name.CStr()[8] - '0';
+                m_npcAvailable[index] = 1;
+                SetNPCSelectability(index, 1);
+            }
+        }
+        if (restoringSandboxParty) {
+            m_nGold = pending.credits;
+            for (const int member : pending.members) {
+                if (m_nNumPartyMembers < 2 && GetIsNPCAvailable(member))
+                    m_partyMemberIndex[m_nNumPartyMembers++] = member;
+            }
+        }
+        pending = {};
+    }
+#endif
     AddGameInProgress();
     CClientExoApp* pClientApp = g_pAppManager->m_pClientExoApp;
     CServerExoApp* pServerApp = g_pAppManager->m_pServerExoApp;
@@ -2867,7 +3035,22 @@ void CSWPartyTable::CreateParty()
     {
         for (uint64_t i = 1; i - 1 < static_cast<unsigned>(m_nNumPartyMembers); i++)
         {
-            unsigned long long npcId = SpawnNPC(m_partyMemberIndex[i - 1], 0, Vector{}, Vector{}, g_pAppManager->m_pServerExoApp->GetLoadFromSaveGame() == 0);
+            Vector position{};
+            Vector orientation{};
+            int usePosition = 0;
+#if defined(K2_UI_PC)
+            if (restoringSandboxParty) {
+                const auto* entry = pServerApp->GetModule()->m_pEntryInfo;
+                if (entry) {
+                    position = Vector(entry->m_entryX - entry->m_entryDirX * 2,
+                                      entry->m_entryY - entry->m_entryDirY * 2, entry->m_entryZ);
+                    orientation = Vector(entry->m_entryDirX, entry->m_entryDirY, 0);
+                    usePosition = 1;
+                }
+            }
+#endif
+            unsigned long long npcId = SpawnNPC(m_partyMemberIndex[i - 1], usePosition, position, orientation,
+                                               pServerApp->GetLoadFromSaveGame() == 0);
             CSWCCreature* pClient = pClientApp->GetCreatureByGameObjectID(pClientApp->ServerToClientObjectId(npcId));
             CSWSCreature* pServer = pServerApp->GetCreatureByGameObjectID(npcId);
             if (pClient != 0)
@@ -2926,6 +3109,10 @@ void CSWPartyTable::CreateParty()
             pMember->ForceEquipClothing();
     }
     m_bPartyCreated = 1;
+#if defined(K2_UI_PC)
+    if (K1IsSandboxModule(pServerApp->GetModuleName()))
+        PrepareSandboxCompanions();
+#endif
 #else
     if (m_bPartyCreated != 0)
         return;

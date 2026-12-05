@@ -1,5 +1,3 @@
-# Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-# Updated for compact model loading on 2026-11-24; see docs/LOCAL_CHANGES.md.
 # Windows platform layer and the k2 / k1 executable: presets <k1|k2>-cross-windows-<ui> (llvm-mingw),
 # *-cross-windows-msvc-pc / *-cross-windows-cl-pc, and the host presets on a Windows machine (cl.exe).
 #

@@ -1,5 +1,6 @@
 #include "k2stdint.h"
 #include "nwsobject.h"
+#include "port/k1engage.h"
 #include "resgff.h"
 #include "nwmessagetypes.h"
 #include "nwseffect.h"
@@ -917,6 +918,26 @@ void CSWSObject::RemoveEffectTarget(unsigned long long objectId)
 
 void CSWSObject::ApplyEffect(CGameEffect* pEffect, int bLoading, int b)
 {
+#if KOTOR1 && defined(K2_UI_PC)
+    // Filter the whole Wound line before linked effects can apply damage,
+    // attribute penalties, or the choke animation to a droid.
+    const int spell = pEffect->m_spellId;
+    if (spell >= 0 && K1EngageIsAjuntaPall(AsSWSCreature())) {
+        const auto* power = g_pRules->GetSpell(spell);
+        if (power && (power->m_nUserType == CSWSpell::USERTYPE_FORCEPOWER ||
+                      power->m_nUserType == CSWSpell::USERTYPE_MASTER)) {
+            delete pEffect;
+            return;
+        }
+    }
+    if (spell == FORCE_POWER_WOUND || spell == FORCE_POWER_CHOKE || spell == FORCE_POWER_KILL) {
+        auto* creature = AsSWSCreature();
+        if (creature && creature->m_pStats && creature->m_pStats->m_nRace == RACIAL_TYPE_DROID) {
+            delete pEffect;
+            return;
+        }
+    }
+#endif
     unsigned int nDay;
     unsigned int nTimeOfDay;
     g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetWorldTime(&nDay, &nTimeOfDay);

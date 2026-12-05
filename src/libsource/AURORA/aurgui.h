@@ -76,6 +76,10 @@ public:
     virtual void Draw(float, float, float, float, unsigned char, float, Vector const&, float);
     virtual void DrawBuffered(int, int, int, int, unsigned char, float, Vector const&, float);
     virtual void DrawBuffered(float, float, float, float, unsigned char, float, Vector const&, float);
+#if KOTOR1 && defined(K2_UI_PC)
+    void DrawSlice(int x, int y, int width, int height, float left, float top,
+                   float right, float bottom, const Vector& color, float alpha);
+#endif
 
 private:
     Material* m_pMaterial;

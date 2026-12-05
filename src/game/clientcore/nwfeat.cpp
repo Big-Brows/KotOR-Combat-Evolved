@@ -4,6 +4,10 @@
 #include "exolocstringinternal.h"
 
 #include "port/libcstring.h"
+#if KOTOR1 && defined(K2_UI_PC)
+#include "port/k1engage.h"
+#include <string>
+#endif
 
 CSWFeat::CSWFeat()
 {
@@ -31,6 +35,27 @@ CExoString CSWFeat::GetDescriptionText()
 {
     STR_RES res;
     g_pTlkTable->Fetch(m_nDescriptionStrRef, res, CTlkTable::GENDER_MALE);
+#if KOTOR1 && defined(K2_UI_PC)
+    if(K1EngageEnabled()) {
+        std::string text=res.text.CStr();
+        const char* from=nullptr;
+        const char* to=nullptr;
+        if(m_nDescriptionStrRef>=1156 && m_nDescriptionStrRef<=1162) {
+            from="+1 attack bonus";to="+1 damage bonus";
+        } else if(m_nDescriptionStrRef>=41931 && m_nDescriptionStrRef<=41933) {
+            from=" to attack and ";to=" to damage and ";
+        } else if(m_nDescriptionStrRef==38655) {
+            from="+2 to hit and damage";to="+4 damage";
+        } else if(m_nDescriptionStrRef==38656) {
+            from="+4 to hit and damage";to="+8 damage";
+        }
+        if(from) {
+            const auto position=text.find(from);
+            if(position!=std::string::npos)text.replace(position,strlen(from),to);
+            return CExoString(text.c_str());
+        }
+    }
+#endif
     return res.text;
 }
 

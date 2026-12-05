@@ -56,5 +56,6 @@ extern "C" int k1movie_play(SDL_RWops* rw, const char* pszName, int bSound, int 
                 res.error == K2BINK_ERR_ARG ? "no usable GL context on this thread" : k2bink_strerror(res.error));
         return 0;
     }
+    fprintf(stderr, "k1: movie %s frames=%u skipped=%d\n", pszName, res.frames_shown, res.skipped);
     return 1;
 }

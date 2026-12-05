@@ -1,4 +1,4 @@
-"""Prepare the unnamed humanoid sandbox catalog from an owned K1 installation.
+"""Prepare the native NPC sandbox catalog from an owned K1 installation.
 
 No deployment or installation writes. Generated UTC/UTI data and reports stay in
 ignored platforms/out. Native character data is retained; sandbox clones clear
@@ -70,6 +70,9 @@ def sha(raw):
 
 
 def main():
+    from k1_spawn_menu_catalog import CREATURE_MODELS, DROID_EXCLUSIONS, FACTIONS, HUMANOID_DROID_MODELS, NAMED_NPCS, OTHER_DROID_MODELS, list_ids
+    named_sources = {source + '.utc': name for name, entry in NAMED_NPCS.items() for source in entry['sources']}
+    assert len(named_sources) == sum(len(entry['sources']) for entry in NAMED_NPCS.values())
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args()
     subprocess.run(['git', '-C', str(REPO), 'check-ignore', '--quiet',
@@ -108,7 +111,7 @@ def main():
     archives = [(p.stem, read_archive(p)) for p in sorted((owned.game / 'modules').glob('*_s.rim'))]
     archives.append(('global', {n + '.utc': owned.resource(n, t)
                      for n, t in owned.entries if t == 2027}))
-    rows, audit, files = [], [], set()
+    rows, audit, files, named_roster = [], [], set(), []
     for module, archive in archives:
         for resource, raw in sorted(archive.items()):
             if not resource.endswith('.utc'):
@@ -116,12 +119,19 @@ def main():
             if (module, resource) in UNARMED_VARIANTS:
                 continue
             native = gff(raw)
-            title = display(native.get('FirstName', ''))
-            if title not in NAMES:
-                continue
+            named = named_sources.get(f'{module}/{resource}')
+            title = named or display(native.get('FirstName', ''))
             appearance = appearances.get(str(native.get('Appearance_Type')), {})
             race = appearance.get('race', '').lower()
-            if race.startswith(('c_', 'p_zaalb')) and race!='c_gammorean':
+            selkath = race in {'n_selkath', 'n_selkathcr'} and title in FACTIONS['Selkath']
+            creature = (not named and race in CREATURE_MODELS and
+                        not native.get('Plot') and title not in ('', 'Beast', 'Rulan Prolik'))
+            droid = (not named and race in HUMANOID_DROID_MODELS | OTHER_DROID_MODELS
+                     and bool(title) and title not in DROID_EXCLUSIONS)
+            native_droid = droid and (race in OTHER_DROID_MODELS or title in
+                {'Disabled Sentry', 'Decomissioned Droid', 'Incomplete Droid', 'Inoperative Droid'})
+            if not (named or creature or droid or selkath) and (title not in NAMES or
+                    (race.startswith(('c_', 'p_zaalb')) and race != 'c_gammorean')):
                 continue
             items, local_items = [], {}
             for slot in native.get('Equip_ItemList', []) + native.get('ItemList', []):
@@ -141,7 +151,7 @@ def main():
                               'equipped': 'EquippedRes' in slot})
                 local_items[rr.lower()] = item_raw
             melee = any(i['label'] in MELEE for i in items)
-            if not melee or not any(i['equipped'] and i['weapon'] for i in items):
+            if not (named or creature or droid or selkath) and (not melee or not any(i['equipped'] and i['weapon'] for i in items)):
                 continue
             alias = 'k1n' + sha((module + '/' + resource).encode())[:12]
             patch = Patch(raw)
@@ -168,12 +178,18 @@ def main():
                 files.add(target.name)
                 assert target.read_bytes() == item_raw
                 replacements[rr] = item_alias
+            sherruk = module == 'danm14ac_s' and resource == 'dan14_sherruk.utc'
+            saber_pair = ('g_w_lghtsbr01', 'g_w_lghtsbr02')
             for i in range(len(patch.parts[1]) // 12):
                 kind, label, offset = struct.unpack_from('<III', patch.parts[1], i * 12)
                 if kind != 11 or patch.labels[label] not in ('EquippedRes', 'InventoryRes'):
                     continue
                 size = patch.parts[3][offset]
                 old = bytes(patch.parts[3][offset + 1:offset + 1 + size]).decode().lower()
+                if sherruk and patch.labels[label] == 'InventoryRes' and old in saber_pair:
+                    old = 'g_w_vbroswrd04'
+                elif sherruk and patch.labels[label] == 'EquippedRes' and old == 'g_w_vbroswrd04':
+                    old, *saber_pair = saber_pair
                 new = replacements[old].encode()
                 struct.pack_into('<I', patch.parts[1], i * 12 + 8, len(patch.parts[3]))
                 patch.parts[3] += bytes([len(new)]) + new
@@ -181,6 +197,19 @@ def main():
             after = gff(generated)
             expected = json.loads(json.dumps(native))
             expected.update(changes)
+            if sherruk:
+                saber_pair = ('g_w_lghtsbr01', 'g_w_lghtsbr02')
+                weapon_slots = [slot for slot in expected['Equip_ItemList']
+                                if slot['EquippedRes'] == 'g_w_vbroswrd04']
+                assert len(weapon_slots) == len(saber_pair)
+                for slot, saber in zip(weapon_slots, saber_pair):
+                    slot['EquippedRes'] = saber
+                for slot in expected['ItemList']:
+                    if slot['InventoryRes'] in saber_pair:
+                        slot['InventoryRes'] = 'g_w_vbroswrd04'
+                for item in items:
+                    if item['resource'] in (*saber_pair, 'g_w_vbroswrd04'):
+                        item['equipped'] = item['resource'] in saber_pair
             for slot in expected.get('Equip_ItemList', []) + expected.get('ItemList', []):
                 for field in ('EquippedRes', 'InventoryRes'):
                     if field in slot:
@@ -193,9 +222,24 @@ def main():
                      'appearance': native.get('Appearance_Type'),
                      'body': race, 'appearance_data': appearance, 'items': items,
                      'source_sha256': sha(raw), 'sandbox_fields': changes,
-                     'native_data_preserved': True, 'status': 'native fallback; Engage body support pending'}
+                     'native_data_preserved': not sherruk, 'named': bool(named), 'creature': creature, 'droid': droid, 'native_droid': native_droid,
+                     'selkath': selkath, 'status': 'native fallback; Engage body support pending'}
             rows.append(entry)
             audit.append(entry)
+            if named and not selkath:
+                def weapon_label(item):
+                    return item['label'].replace('_', ' ').replace('Wookie ', 'Wookiee ')
+                equipped = ['Lightsaber', 'Lightsaber'] if sherruk else [
+                    weapon_label(item) for slot, item in zip(list_ids(raw, 'Equip_ItemList'), items)
+                    if slot in (16, 32) and item['weapon']]
+                carried = [weapon_label(item) for item in items if item['weapon'] and not item['equipped']]
+                named_roster.append({'npc': title, 'module': module, 'source': resource,
+                    'spawn_resource': alias, 'equipped_weapons': equipped, 'carried_weapons': carried,
+                    'appearance_row': entry['appearance'], 'appearance': appearance.get('label', race),
+                    'body': race, 'level': sum(c['ClassLevel'] for c in native['ClassList']),
+                    'hp': native['MaxHitPoints'], 'force': native.get('ForcePoints', 0),
+                    'feat_count': len(native.get('FeatList', []))})
+    assert {r['module'] + '/' + r['source'] for r in rows if r['named']} == set(named_sources)
     rows.sort(key=lambda r: (r['label'], r['module'], r['source']))
     from k1_spawn_menu_catalog import metadata, saber_color
     weapon_names = {}
@@ -210,17 +254,17 @@ def main():
     indicators = json.loads(Path(__file__).with_name('k1-spawn-variant-names.json').read_text())
     assert all(re.fullmatch('[0-9a-f]{16}', k) and isinstance(v, str) and v.strip() for k, v in indicators.items())
     metadata(rows, assets, gff, weapon_name, indicators)
-    lines = ['2DA V2.0', '', 'label module source template appearance faction variant indicator model look typeorder']
+    lines = ['2DA V2.0', '', 'label module source template appearance faction variant indicator model look typeorder named nativedroid']
     for i, row in enumerate(rows):
         menu = row['menu']
         quoted = lambda value: '"' + str(value).replace('"', "'") + '"'
-        lines.append(f'{i} "{row["label"]}" {row["module"]} {row["source"][:-4]} {row["template"]} {row["appearance"]} ' + ' '.join(quoted(menu[k]) for k in ('faction', 'variant', 'indicator', 'appearance', 'appearance_key', 'type_order')))
+        lines.append(f'{i} "{row["label"]}" {row["module"]} {row["source"][:-4]} {row["template"]} {row["appearance"]} ' + ' '.join(quoted(menu[k]) for k in ('faction', 'variant', 'indicator', 'appearance', 'appearance_key', 'type_order')) + f' {int(row["named"])} {int(row["native_droid"])}')
     (assets / 'k1npcs.2da').write_text('\n'.join(lines) + '\n', encoding='ascii')
     files.add('k1npcs.2da')
     manifest = {'native_data_pass': True, 'templates': len(rows),
                 'groups': len({r['label'] for r in rows}),
                 'files': {n: sha((assets / n).read_bytes()) for n in sorted(files)},
-                'coverage': audit, 'scope': 'unnamed armed humanoids including Wookiees/Gamorreans; no named characters, Selkath or unarmed actors',
+                'coverage': audit, 'scope': 'Unnamed armed humanoids, selected named campaign NPCs, killable creatures and droids',
                 'excluded_runtime_unarmed': [f'{module}/{rr}' for module, rr in sorted(UNARMED_VARIANTS)],
                 'limitations': 'No game integration verification. Story callbacks cleared; native generic callbacks retained. No stats/powers/feats/equipment edits.'}
     (OUT / 'catalog-report.json').write_text(json.dumps(manifest, indent=2))
@@ -242,6 +286,9 @@ def main():
         'appearances': sum(len(g['appearances']) for g in groups), 'groups': groups}, indent=2))
     print(f'NATIVE_NPC_CATALOG_PASS templates={len(rows)} groups={manifest["groups"]} assets={len(files)}')
     if (OUT / 'spawn-menu-roster.json').exists():
+        roster_path = OUT / 'spawn-menu-roster.json'
+        roster = [r for r in json.loads(roster_path.read_text()) if r['npc'] not in NAMED_NPCS]
+        roster_path.write_text(json.dumps(roster + named_roster, indent=2))
         subprocess.run([sys.executable, str(Path(__file__).with_name('prepare-k1-weapon-menu.py'))], check=True)
 
 

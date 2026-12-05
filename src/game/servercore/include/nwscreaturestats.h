@@ -73,6 +73,7 @@ public:
         FEAT_FORCE_JUMP               = 101,
         FEAT_FORCE_JUMP_ADVANCED      = 102,
         FEAT_FORCE_JUMP_MASTERY       = 103,
+        FEAT_JEDI_SENSE               = 107,
         FEAT_DUELING                  = 113,
         FEAT_ADVANCED_DUELING         = 114,
         FEAT_MASTER_DUELING           = 115,

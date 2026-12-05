@@ -1,3 +1,4 @@
+#include "k1sandboxmodule.h"
 #include "k2stdint.h"
 #include "serverexoappinternal.h"
 #include "CExoLinkedList.h"
@@ -466,6 +467,7 @@ int CServerExoAppInternal::SendExitingStartNewModuleMessage(int a)
 #include "swparty.h"
 #include "nwccreature.h"
 #include "nwscreaturestats.h"
+#include "nwclass.h"
 #include "clientoptions.h"
 #include "port/ios/IosLocalizedStrings.h"
 void IosSetNotificiation(const char* const* apMessages);
@@ -3496,6 +3498,14 @@ int CServerExoAppInternal::LoadCharacterFinish(CSWSPlayer* pPlayer, int a)
         pPlayer->LoadCharacterFromIFO(pPlayer->m_playerIndex, 1, 1);
     }
 
+#if KOTOR1 && defined(K2_UI_PC)
+    if (K1IsSandboxModule(GetModuleName())) {
+        auto* object = pPlayer->GetGameObject();
+        auto* creature = object ? object->AsSWSCreature() : nullptr;
+        if (creature)
+            creature->m_pStats->m_nExperience = g_pRules->m_aExpTable[19];
+    }
+#endif
     pEvent1->m_eventType = CSWSSCRIPTEVENT_EVENTTYPE_ON_PLAYER_ENTER;
 
     CScriptEvent* pEvent2;
@@ -3616,7 +3626,10 @@ void CServerExoAppInternal::TempDeathUpdate()
         }
 
         if (count != 0 && allDead)
+        {
             g_pAppManager->m_pClientExoApp->RunDeathSequence();
+            return;
+        }
 
         if (!anyDead)
         {
@@ -3649,7 +3662,10 @@ void CServerExoAppInternal::TempDeathUpdate()
                         {
                             CSWSObject* pOther = pObject->AsSWSCreature();
                             int reputation = pOther->GetReputation(pLastCreature->m_objectId, 0);
-                            if (reputation < CFactionManager::REPUTATION_HOSTILE_BELOW && static_cast<CSWSCreature*>(pOther)->IsPartyVisible())
+                            auto* hostile = pOther->AsSWSCreature();
+                            if (reputation < CFactionManager::REPUTATION_HOSTILE_BELOW &&
+                                hostile->GetCurrentHitPoints(0) > 0 && !hostile->GetDead() &&
+                                hostile->IsPartyVisible())
                                 areaSafe = false;
                         }
                         hasNext = pArea->GetNextObjectInArea(objId);
@@ -3690,8 +3706,8 @@ void CServerExoAppInternal::TempDeathUpdate()
                                 pEffect->m_subType = static_cast<unsigned short>(CSWSEffectListHandler::EFFECT_RESURRECTION);
                                 pEffect->m_durationTypeBits = CGameEffect::DURATION_TYPE_INSTANTANEOUS |
                                                                (pEffect->m_durationTypeBits & CGameEffect::DURATION_TYPE_CLEAR_MASK);
-                                pServerCreature2->ApplyEffect(pEffect, 0, 0);
                                 pServerCreature2->m_bRaiseable = 1;
+                                pServerCreature2->ApplyEffect(pEffect, 0, 0);
                             }
 
                             CSWPartyTable* pPartyTable = g_pAppManager->m_pServerExoApp->GetPartyTable();

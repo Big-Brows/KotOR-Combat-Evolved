@@ -1,4 +1,3 @@
-// Updated for compact model loading on 2026-11-24; see docs/LOCAL_CHANGES.md.
 // Lossless portable MDL/MDX storage. Normal files pass through unchanged.
 #pragma once
 #include <stdio.h>

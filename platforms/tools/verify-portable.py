@@ -1,6 +1,3 @@
-# Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-# Updated for KotOR:CE v0.2 on 2026-11-24; see docs/LOCAL_CHANGES.md.
-# Updated for compact model loading on 2026-11-24; see docs/LOCAL_CHANGES.md.
 """Focused portable integration checks. Writes only beneath ignored project output."""
 from pathlib import Path
 import argparse, configparser, ctypes as c, hashlib, importlib.util, json, os, shutil, subprocess, time
@@ -62,9 +59,9 @@ def main():
   run(['--smoke'])
   text=(work/'user-data/game.log').read_text(errors='replace')
   assert 'K2_WINDOW_PRODUCT title=KotOR:CE' in text
-  assert 'K1_PORTABLE_PURPLE_PASS rig=k1japurp rate=1.3' in text
+  assert 'K1_PORTABLE_PURPLE_LOCK_PASS rig=k1jarig rate=1' in text
   if compact:
-   assert 'K1_PORTABLE_MODELS_PASS models=23 clips=69 player=k1japurp' in text and 'K1_LAZY_MODEL_PASS' in text
+   assert 'K1_PORTABLE_MODELS_PASS models=23 clips=69 player=k1jarig' in text and 'K1_LAZY_MODEL_PASS' in text
   assert 'K1_SANDBOX_READY initial_npcs=0 loadout=1' in text and 'K1_FIXTURE_EQUIP_PASS' in text
   assert not __import__('re').search(r'K1_\w+_FAIL',text)
   config=configparser.ConfigParser();config.read(work/'user-data/swkotor.ini')

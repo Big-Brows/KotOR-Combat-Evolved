@@ -1,6 +1,7 @@
 
 #include "k2stdint.h"
 #include "swguipartyselection.h"
+#include "k1sandboxmodule.h"
 
 #include "Achievements.h"
 #include "appmanager.h"
@@ -705,8 +706,8 @@ void CSWGuiPartySelection::OnPanelAdded()
 
     // An unescapable area routes every toggle to the solo-mode query box, otherwise the roster is
     // edited directly. The box's mode and StrRef are seeded together.
-    m_bCanChangeParty = static_cast<CSWSArea*>(pServerApp->GetPlayerCreature()->GetArea())->m_nUnescapable
-                      ? (m_bFromScript != 0) : 1;
+    m_bCanChangeParty = K1IsSandboxModule(pServerApp->GetModuleName()) || m_bFromScript != 0 ||
+        !static_cast<CSWSArea*>(pServerApp->GetPlayerCreature()->GetArea())->m_nUnescapable;
     m_nCannotChangeStrRef = STRREF_CANNOT_CHANGE_PARTY_NOW;
 
     // A PC that has not finished character creation means the party is still being rolled; the

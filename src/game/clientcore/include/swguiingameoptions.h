@@ -23,6 +23,9 @@ public:
     void OnAutopause(CSWGuiControl* pControl);
     void OnGraphics(CSWGuiControl* pControl);
     void OnSound(CSWGuiControl* pControl);
+#if KOTOR1 && defined(K2_UI_PC) && defined(K2_QOL_CONTROLLER)
+    void OnOtherSettings(CSWGuiControl* control);
+#endif
     // OnQuit reuses the panel's shared confirmation box rather than allocating a new one.
     void OnQuit(CSWGuiControl* pControl);
 

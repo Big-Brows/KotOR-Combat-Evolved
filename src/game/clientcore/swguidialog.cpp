@@ -1157,8 +1157,17 @@ CExoString CSWGuiDialogComputer::GetFullScreenBG()
 }
 #endif
 
+#if KOTOR1 && defined(K2_UI_PC)
+void EnableMouseCameraRotateToggle(bool enabled, int mode);
+#endif
+
 void CSWGuiDialogComputer::OnPanelAdded()
 {
+#if KOTOR1 && defined(K2_UI_PC)
+    EnableMouseCameraRotateToggle(false, 0);
+    // The desktop reply list is the interactive control for this layout.
+    m_replies.m_tail.bVisible = false;
+#endif
 #if KOTOR1  // K1 re-skins the backdrop with the phone panel art first
 #ifndef K2_UI_TOUCH
     if (ComputerPhoneArtExists())

@@ -740,6 +740,7 @@ public:
     K1PoiseWeaponView m_poiseWeapon;
     K1PoiseWeaponView m_poiseOffhand;
     CSWGuiLabel m_poisePercent;
+    CSWGuiLabel m_rangedFeatIcon;
     K1ParryReticle m_parryReticle;
     void OnEngageHover(CSWGuiControl* control);
 #endif

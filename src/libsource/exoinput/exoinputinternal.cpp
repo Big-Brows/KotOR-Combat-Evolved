@@ -1,5 +1,3 @@
-// Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-// Updated for KotOR:CE v0.2 on 2026-11-24; see docs/LOCAL_CHANGES.md.
 #include "k2stdint.h"
 #include "port/sdlapi.h"
 #include "exoinputinternal.h"
@@ -878,7 +876,11 @@ int CExoInputInternal::CreateNewEvent(unsigned int nEvent, int nEventClass, int 
     if (nDevice > 5)
         return 0;
 #if KOTOR1  // K1: the map key is always bound to joystick button 3, whatever the caller passes
-    if (nEvent == INPUTEVENT_PANEL_MAP)
+    if (nEvent == INPUTEVENT_PANEL_MAP
+#if defined(K2_UI_PC)
+        && nDevice != CExoInput::INPUTDEVICE_KEYBOARD
+#endif
+    )
         nKeyCode = CExoInput::JOYSTICK_BUTTON3;
 #endif
     if (nEvent >= static_cast<unsigned int>(m_aEvents.m_count)) {
@@ -1748,6 +1750,13 @@ CExoArrayList<CExoInputEvent> CExoInputInternal::GetEvents(int& nCount, int nInp
                                 int* pnId = reinterpret_cast<int*>(rList.GetHead());
                                 do {
                                     CExoInputEventDesc* pDesc = m_aEvents.m_pArray[*pnId];
+#if KOTOR1 && defined(K2_UI_PC)
+                                    if (pDesc->m_nId == INPUTEVENT_SWITCH_STANCE &&
+                                        pDesc->m_nKeyCode < CExoInput::KEYBOARD_START) {
+                                        pnId = reinterpret_cast<int*>(rList.GetNext(apNodes[i]));
+                                        continue;
+                                    }
+#endif
                                     if (m_keyArray[static_cast<unsigned int>(pDesc->m_nKeyCode)] == pEntry->m_nKeyCode ||
                                         (pDesc->Is2Button() != 0 &&
                                          m_keyArray[static_cast<unsigned int>(static_cast<CExoInputeventDesc2ButtonAxis*>(pDesc)->m_nKeyCode2)] == pEntry->m_nKeyCode)) {

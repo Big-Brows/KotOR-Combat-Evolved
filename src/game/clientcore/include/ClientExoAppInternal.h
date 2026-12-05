@@ -624,13 +624,14 @@ public:
     int  HandleMessage(unsigned int a, unsigned char* pData, unsigned int b, int c);
     bool WalkPlayerToPoint(float x, float y, float z, int a, unsigned long long id, int b);
     void UnloadSuperModelSet();
-    CSWCObject* SelectNearestObject(int a, unsigned char b);
+    CSWCObject* SelectNearestObject(int a, unsigned char b, bool showTutorial = true);
     int GetClientRangedAnimation(unsigned long long a, int b, int c, int d);
     __attribute__((noinline)) int GetControlledCharacterDead();
     void PlayerFlourishWeapons();
     // Whether the player control has any stick deflection; inline in clientexoappinternal.cpp.
     int  GetPlayerMovementInput();
-    void GetDefaultActions();   // builds the radial menu for the current target
+    void GetDefaultActions(unsigned long long targetOverride = OBJECT_INVALID,
+                           CExoArrayList<CSWGuiInterfaceAction>* output = nullptr);   // builds the radial menu for the current target
     int ShowTutorialWindow(unsigned char a, unsigned long long b, unsigned long long c, unsigned int d);
     uint64_t GetNextLoadScreenHintSTRREF(const CExoString& a, unsigned char b);
     void QueryExitProgram();

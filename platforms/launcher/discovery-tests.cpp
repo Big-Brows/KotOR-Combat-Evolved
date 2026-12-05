@@ -1,4 +1,3 @@
-// Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
 // Synthetic store layouts. Registry reads are replaced inside this test TU;
 // no real registry or game installation is changed.
 #include <windows.h>

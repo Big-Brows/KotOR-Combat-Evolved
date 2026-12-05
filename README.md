@@ -1,5 +1,16 @@
 # KotOR:CE
 
+## KotOR:CE v0.3.0 for Windows
+
+The portable game package starts at the main menu with Story and Sandbox available.
+Choose a Sandbox map and module, then a new or existing character. The standalone
+Windows launcher is released separately. The game package requires owned KotOR 1
+and Jedi Academy data and prepares its compact resources on first launch.
+
+The development mod importer and optional Blender auto-rig tooling remain
+source tools and use the configured development environment. The portable
+runtime can read assets already staged in its imported-override folder.
+
 KotOR:CE is this project's name. It builds on the K12 C/C++ engine foundation;
 upstream credits, licenses and technical identifiers are retained. The upstream
 description and platform claims below describe K12, not additional verification

@@ -1,4 +1,3 @@
-# Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
 """Repack HD glyphs into an owned K1 font's original UV rectangles and metrics.
 
 Requires the existing Blender Python/numpy. Assets/reports remain in ignored out/.

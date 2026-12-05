@@ -1,4 +1,3 @@
-// Updated for compact model loading on 2026-11-24; see docs/LOCAL_CHANGES.md.
 // Kept outside the engine's no-exception/Win32 compatibility dialect.
 #include "lazy_model.h"
 #include <windows.h>

@@ -1,4 +1,3 @@
-# Updated for compact model loading on 2026-11-24; see docs/LOCAL_CHANGES.md.
 """Make a separate compact candidate from an existing verified package. Never publishes."""
 from pathlib import Path
 import argparse, importlib.util, shutil, subprocess

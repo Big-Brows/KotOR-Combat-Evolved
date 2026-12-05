@@ -4876,6 +4876,18 @@ int CSWSEffectListHandler::OnApplyDamage(CSWSObject* pObject, CGameEffect* pEffe
                 if (anDamage[i] >= 0)
                     anDamage[i] = nFinal;
         }
+#if KOTOR1 && defined(K2_UI_PC)
+        // Apply the Defense tier once, after native weapon mitigation.
+        if (nFinal > 0 && K1EngageEnabled() && pEffect->m_numIntegers > k1WeaponDamageIndex &&
+            pEffect->GetInteger(k1WeaponDamageIndex) == 1) {
+            const int defense = pCr->GetArmorClass();
+            nFinal = K1ArmorDamage(nFinal, defense);
+            for (i = 0; i < 14; ++i)
+                if (anDamage[i] > 0)
+                    anDamage[i] = K1ArmorDamage(anDamage[i], defense);
+            anDamage[14] = nFinal;
+        }
+#endif
         pCr->m_lastDamagerId = oidAttacker;
         int nFound = 0;
         if (pCr->m_bPoisoned != 0 && pCr->m_effects.m_count >= 1) {
@@ -4909,6 +4921,7 @@ int CSWSEffectListHandler::OnApplyDamage(CSWSObject* pObject, CGameEffect* pEffe
             int nAnim = pCr->m_nAnimation;
             bool protectForceCast=false;
 #if KOTOR1 && defined(K2_UI_PC)
+            K1EngageQueueArenaRoundEnd(pCr,pAttCr);
             protectForceCast=K1EngageProtectForceCast(pCr);
             if(protectForceCast)fprintf(stderr,"K1_FORCE_DAMAGE_CAST_PRESERVED actor=%llu spell=%u damage=%d\n",pCr->m_objectId,unsigned(pCr->m_castSpellId),nFinal);
 #endif

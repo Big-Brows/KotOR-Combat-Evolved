@@ -1,5 +1,6 @@
 #include <stdio.h>
 #include "port/k1engage.h"
+#include "port/k1modern.h"
 #ifdef K2_HOST_BUILD
 #include "swparty.h"
 extern "C" int k2host_move_keys_held(void);
@@ -465,12 +466,19 @@ int CSWPlayerControlCamRelative::Control(float fDelta)
 
     pCreature->m_fTurnAngle = 0;
 
+    bool modern = false;
+#if KOTOR1 && defined(K2_UI_PC)
+    modern = K1ModernExploring();
+#endif
+
     // The turn direction and its magnitude.
     float fResult = 0.0f;
     bool bAxisZero = vAxis.x == 0.0f && vAxis.y == 0.0f && vAxis.z == 0.0f;
     if (!bAxisZero && m_bEnabled != 0)
     {
         Vector vTurn = RotateByQuaternion(vAxis, qHeading);
+        if (modern && vAxis.y > 0.f)
+            vTurn = -vTurn;
         pointto(vTurn);
 
         float fTurnYaw = Yaw(vTurn);
@@ -498,7 +506,7 @@ int CSWPlayerControlCamRelative::Control(float fDelta)
 // The field is declared int but holds the float's bits.
         *reinterpret_cast<float*>(&pCreature->m_fTurnAngle) = fSign * fAngle;
 
-        if (__builtin_fabsf(fAngle) > 0.1f && __builtin_fabsf(pCreature->m_swAnimationSpeed) > 0.1f)
+        if (__builtin_fabsf(fAngle) > 0.1f && (modern || __builtin_fabsf(pCreature->m_swAnimationSpeed) > 0.1f))
         {
             float fSpeedRatio = magnitude(DriveVel()) / GetMaxSpeed();
             float fTurnRate = m_fMinTurnRate + (1.0f - fSpeedRatio) * (m_fMaxTurnRate - m_fMinTurnRate);
@@ -515,6 +523,8 @@ int CSWPlayerControlCamRelative::Control(float fDelta)
             {
                 pCreature->SetOrientation(vNorm);
                 pCreature->SetDesiredWalkOrientation(vNorm);
+                if (modern)
+                    pServer->SetOrientation(vNorm);
             }
             TurnVector() = vNorm;
         }
@@ -647,7 +657,8 @@ int CSWPlayerControlCamRelative::Control(float fDelta)
             pCreature->SetOrientation(vFlat);
 
             float fDistance = magnitude(vMove);
-            Vector vNext = pCreature->m_position + pCreature->m_orientation * fDistance;
+            Vector vNext = pCreature->m_position + (modern
+                ? RotateByQuaternion(vMove, qHeading) : pCreature->m_orientation * fDistance);
 // The magnitude is computed and discarded; the call is kept.
             magnitude(pCreature->m_position - vNext);
 
@@ -665,7 +676,7 @@ int CSWPlayerControlCamRelative::Control(float fDelta)
                     TurnVector() = Vector(0.0f, 0.0f, 0.0f);
                 }
                 pCreature->ResetCameraToFollow();
-                fResult = fSpeed;
+                fResult = modern && DriveVel().y > 0.f ? -fSpeed : fSpeed;
             }
         }
 
@@ -685,6 +696,26 @@ int CSWPlayerControlCamRelative::Control(float fDelta)
         }
     }
 #endif
+#if KOTOR1 && defined(K2_UI_PC)
+    if (modern && fResult != 0.f && getenv("K1_MODERN_TEST")) {
+        static bool logged = false, lastBack = false, lastWalk = false;
+        static float lastSide = 0.f, lastForward = 0.f;
+        const bool back = fResult < 0.f, walk = m_bPlayerWalking != 0;
+        const auto desired = normalize(RotateByQuaternion(vAxis, qHeading)) * (back ? -1.f : 1.f);
+        const float facing = dot(desired, pCreature->m_orientation);
+        if (!bAxisZero && facing > .98f && (!logged || lastBack != back || lastWalk != walk ||
+            lastSide != m_leftRight || lastForward != m_upDown)) {
+            fprintf(stderr, "K1_MODERN_MOVE backward=%d walk=%d speed=%g side=%g forward=%g facing=%g\n",
+                    back, walk, fResult, m_leftRight, m_upDown, facing);
+            logged = true;
+            lastBack = back;
+            lastWalk = walk;
+            lastSide = m_leftRight;
+            lastForward = m_upDown;
+        }
+    }
+#endif
+
     // The animation and lean tail.
     pCreature->SetSWAnimationSpeed(fResult, 0.0f);
     pCreature->GetAnimationBase()->SetLean(0.0f);

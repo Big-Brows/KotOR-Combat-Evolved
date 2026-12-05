@@ -36,6 +36,10 @@ def audit():
         for letter in 'abcdefghij':
             body=a.get('model'+letter,'').lower()
             if body:bodies.setdefault(body,[]).append({'appearance':int(row),'column':'model'+letter,'label':a['label']})
+    for row, appearance in appearances.items():
+        if appearance.get('race', '').lower() == 'p_zaalbar':
+            bodies.setdefault('p_zaalbar', []).append(
+                {'appearance': int(row), 'column': 'race', 'label': appearance['label']})
     items=[];disguises={}
     archives=[('global',{n+'.uti':owned.resource(n,t) for n,t in owned.entries if t==2025})]
     archives += [(p.stem,owned.read_archive(p)) for p in sorted((owned.game/'modules').glob('*_s.rim'))]

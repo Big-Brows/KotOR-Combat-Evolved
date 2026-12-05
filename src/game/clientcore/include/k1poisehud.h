@@ -13,6 +13,8 @@ public:
     float bladeDepth=0.f,singleBladeDepth=0.f;
     unsigned int draws=0;
     int lastDrawnPercent=-1;
+    bool ammoMeter=false;
+    Vector previewLow,previewHigh;
     CExoString resource;
     virtual void Draw(float delta);
 };

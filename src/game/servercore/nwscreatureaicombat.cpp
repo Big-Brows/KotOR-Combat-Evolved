@@ -788,6 +788,19 @@ void CSWSCreature::ResolveAttack(unsigned long long oidTarget, int a2, int a3, i
     }
 }
 
+#if KOTOR1 && defined(K2_UI_PC)
+void K1EngageStartSandboxMelee(CSWSCreature* actor,CSWSCreature* target,int swingMs)
+{
+    auto* round=actor->m_pCombatRound;
+    round->StartCombatRound(target->m_objectId,0,1,0,0);
+    actor->SetAnimation(SERVER_ANIMATION_ATTACK);
+    actor->SetAttemptedAttackTarget(target->m_objectId);
+    round->SetRoundPaused(1,actor->m_objectId);
+    round->SetPauseTimer(swingMs,0);
+    actor->ResolveAttack(target->m_objectId,1,swingMs,0,0,4,0);
+}
+#endif
+
 // After a melee attack's damage is settled: flag the attack lethal if it will finish the
 // target, then queue an instantaneous death effect when the attack carries one.
 void CSWSCreature::ResolvePostMeleeDamage(CSWSObject* pObject)
@@ -865,6 +878,15 @@ void CSWSCreature::ResolveMeleeAnimations(int a1, int a2, CSWSObject* pTarget, i
     CSWSCombatAttackData* pAttack = m_pCombatRound->GetAttack(nAttack);
     pAttack->m_nAnimationLength = static_cast<unsigned short>(nTime);
     m_pCombatRound->DecrementRoundLength(nTime, 0);
+#if KOTOR1 && defined(K2_UI_PC)
+    // Cap recovery after the native animation and impact window.
+    constexpr int recoveryMs = 150;
+    if (K1EngageSandboxMelee(this) && m_pCombatRound->m_bRoundStarted &&
+        m_pCombatRound->m_nRoundLength - m_pCombatRound->m_nTimer > recoveryMs) {
+        m_pCombatRound->DecrementRoundLength(
+            m_pCombatRound->m_nRoundLength - recoveryMs, 0);
+    }
+#endif
     CSWSCreature* pTargetCreature = pTarget->AsSWSCreature();
     if (pTargetCreature == 0)
         return;
@@ -1121,9 +1143,6 @@ static const char* EngageEnemyStep(CSWSCreature* enemy, CSWSObject* target, CSWS
 
 int CSWSCreature::AIActionPhysicalAttacks(CSWSObjectActionNode* pNode)
 {
-#if KOTOR1 && defined(K2_UI_PC)
-    if (K1EngageOwnsPlayer(m_objectId)) return ACTION_COMPLETE;
-#endif
     Vector vDest = {};
     float fMaxRange = 0.0f;
     int nOne = 1;
@@ -1193,7 +1212,9 @@ int CSWSCreature::AIActionPhysicalAttacks(CSWSObjectActionNode* pNode)
 #if KOTOR1 && defined(K2_UI_PC)
     // Owned actors already have persistent JKA-derived goals and source attack
     // clocks. Don't run native duel spacing before completing this marker.
-    if (!bCutsceneAttack && K1EngageEnemyAttack(this,oidTarget)) return ACTION_COMPLETE;
+    if (!bCutsceneAttack && pObject->AsSWSCreature() &&
+        (K1EngageBlocksNativePlayerAttack(m_objectId) || K1EngageEnemyAttack(this,oidTarget)))
+        return ACTION_COMPLETE;
 #endif
     if (HasTargetBeenDetected(oidTarget, 1) == 0)
         return ACTION_COMPLETE;
@@ -1204,7 +1225,9 @@ int CSWSCreature::AIActionPhysicalAttacks(CSWSObjectActionNode* pNode)
 #if KOTOR1 && defined(K2_UI_PC)
     const bool useEngageTactics = bCutsceneAttack == 0 && pTargetArea && pTargetArea == GetArea() &&
         !m_pCombatRound->m_bRoundStarted && IsEngageHumanoidEnemy(this, oidTarget);
-    if (useEngageTactics) nChoreographed = 0;
+    const bool sandboxCreature = !bCutsceneAttack && K1EngageSandboxCreature(m_objectId);
+    const bool fastCreature = sandboxCreature && K1EngageFastSandboxCreature(m_objectId);
+    if (useEngageTactics || sandboxCreature) nChoreographed = 0;
     if (!useEngageTactics && std::getenv("K1_ENGAGE_ENEMY_AI_TEST"))
         fprintf(stderr, "K1_ENEMY_AI_FALLBACK actor=%llu active=%d cutscene=%d same_area=%d round=%d race=%d passive=%d\n",
             m_objectId, K1EngageEnemyAIActive(oidTarget), bCutsceneAttack, pTargetArea == GetArea(),
@@ -1220,6 +1243,13 @@ int CSWSCreature::AIActionPhysicalAttacks(CSWSObjectActionNode* pNode)
     }
     fMaxRange = MaxAttackRange(oidTarget, nChoreographed, 0);
     float fDesired = DesiredAttackRange(oidTarget, nChoreographed);
+#if KOTOR1 && defined(K2_UI_PC)
+    // Close most of the way before committing to a stationary attack.
+    if (fastCreature) {
+        fMaxRange *= .85f;
+        fDesired = std::min(fDesired, fMaxRange * .85f);
+    }
+#endif
 
     unsigned long long oidBlocker = OBJECT_INVALID;
     Vector vFrom = m_position;
@@ -1369,7 +1399,11 @@ int CSWSCreature::AIActionPhysicalAttacks(CSWSObjectActionNode* pNode)
     int nForceJump = 0;
     if (pTargetArea == static_cast<CSWSArea*>(GetArea())
             && !(fDistSq > fMaxRange * fMaxRange)
-            && (!(fDistSq < fDesired * fDesired + -0.2f) || m_bInParty != 0)
+            && (!(fDistSq < fDesired * fDesired + -0.2f) || m_bInParty != 0
+#if defined(K2_UI_PC)
+                || sandboxCreature
+#endif
+                )
             && nLosBlocked != 0) {
         bInRange = 1;
         goto combatRound;
@@ -1408,7 +1442,11 @@ int CSWSCreature::AIActionPhysicalAttacks(CSWSObjectActionNode* pNode)
     {
         int bRangeWeapon = RangeWeaponEquipped();
 #if KOTOR1
-        if (fDistSq < fDesired * fDesired + -0.2f)
+        if (fDistSq < fDesired * fDesired + -0.2f
+#if defined(K2_UI_PC)
+            && !sandboxCreature
+#endif
+            )
             bInRange = 1;
 #else
         if (fDistSq < fDesired * fDesired + -0.2f
@@ -1434,7 +1472,7 @@ int CSWSCreature::AIActionPhysicalAttacks(CSWSObjectActionNode* pNode)
         }
         if (nLosBlocked != 0
 #if KOTOR1 && defined(K2_UI_PC)
-            && !useEngageTactics
+            && !useEngageTactics && !sandboxCreature
 #endif
         ) {
             nForceJump = ResolveMoveToForceJump(pObject, nFeatId);
@@ -1538,7 +1576,8 @@ int CSWSCreature::AIActionPhysicalAttacks(CSWSObjectActionNode* pNode)
 combatRound:
 #if KOTOR1 && defined(K2_UI_PC)
     // Owned humanoids use their JKA clip clock and posed blade contact.
-    if (K1EngageEnemyAttack(this, oidTarget)) return ACTION_COMPLETE;
+    if (!bCutsceneAttack && K1EngageEnemyAttack(this, oidTarget)) return ACTION_COMPLETE;
+    if (fastCreature) nPauseTime = nPauseTime * 4 / 5;
 #endif
     if (m_pCombatRound == 0) {
         CancelAllCombatModes(1);
@@ -2763,7 +2802,12 @@ void CSWSCreature::SignalMeleeDamage(unsigned long long oidTarget, int nNumAttac
             pEffect->m_durationTypeBits =
                 CGameEffect::DURATION_TYPE_INSTANTANEOUS | (pEffect->m_durationTypeBits & CGameEffect::DURATION_TYPE_CLEAR_MASK);
             pEffect->SetCreator(m_objectId);
+#if KOTOR1 && defined(K2_UI_PC)
+            pEffect->SetNumIntegers(k1WeaponDamageIndex+1);
+            pEffect->SetInteger(k1WeaponDamageIndex,1);
+#else
             pEffect->SetNumIntegers(22);
+#endif
             for (int j = 0; j < 15; j++)
                 pEffect->SetInteger(j, pAttack->m_anDamage[j]);
             pEffect->SetInteger(15, 1);
@@ -2852,7 +2896,12 @@ void CSWSCreature::SignalRangedDamage(unsigned long long oidTarget)
             pEffect->m_durationTypeBits =
                 CGameEffect::DURATION_TYPE_INSTANTANEOUS | (pEffect->m_durationTypeBits & CGameEffect::DURATION_TYPE_CLEAR_MASK);
             pEffect->SetCreator(m_objectId);
+#if KOTOR1 && defined(K2_UI_PC)
+            pEffect->SetNumIntegers(k1WeaponDamageIndex+1);
+            pEffect->SetInteger(k1WeaponDamageIndex,1);
+#else
             pEffect->SetNumIntegers(22);
+#endif
             for (int i = 0; i < 15; i++)
                 pEffect->SetInteger(i, pAttack->m_anDamage[i]);
             pEffect->SetInteger(16, nTime);
@@ -3834,7 +3883,8 @@ void CSWSCreature::ResolveMeleeAttack(CSWSObject* pTarget, int a, int nTime, int
                                       int nForcedAnimation, int nForcedResult, int nDamageFlags)
 {
 #if KOTOR1 && defined(K2_UI_PC)
-    if (K1EngageOwnsPlayer(m_objectId)) return;
+    if (!bForceResult && pTarget && pTarget->AsSWSCreature() &&
+        K1EngageBlocksNativePlayerAttack(m_objectId)) return;
 #endif
     K2_UNUSED(a);
     if (pTarget == 0)
@@ -3866,6 +3916,9 @@ void CSWSCreature::ResolveMeleeAttack(CSWSObject* pTarget, int a, int nTime, int
             m_objectId, pTarget->m_objectId, static_cast<unsigned short>(m_nAnimation), pAttack->m_nFeatId, bForceResult,
             nForcedAnimation);
         int nImpactTime = GetWeaponImpactTime(nAnimation, i);
+#if KOTOR1 && defined(K2_UI_PC)
+        if (K1EngageFastSandboxCreature(m_objectId)) nImpactTime = nImpactTime * 4 / 5;
+#endif
 #if KOTOR1
         if (pAttack->m_nFeatId != 0)
             ResolveMeleeSpecialAttack(i, 0, pTarget, 0);

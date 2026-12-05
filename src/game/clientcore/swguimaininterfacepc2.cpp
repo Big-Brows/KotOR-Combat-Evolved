@@ -1,3 +1,4 @@
+#include "port/k1modern.h"
 #include "k2stdint.h"
 #include "port/k1engage.h"
 #include "port/sdlapi.h"
@@ -2386,6 +2387,13 @@ void CSWGuiMainInterface::UpdateStickyTarget() {
     CClientOptions* pOptions = g_pAppManager->m_pClientExoApp->GetClientOptions();
     if (pOptions->m_bGameplay1)
         nMode = !nMode;
+#if KOTOR1 && defined(K2_UI_PC)
+    if (K1ModernExploring()) {
+        nMode = 0;
+        if (m_mouseOverTargetId == m_targetId)
+            pObject = nullptr;
+    }
+#endif
     if (pObject != 0 && nMode != 0) {
         m_mouseOverTargetId = 0;
         return;
@@ -2406,8 +2414,10 @@ void CSWGuiMainInterface::UpdateStickyTarget() {
     Vector vPos;
     int nRet = pObject->GetReticlePoint(vPos);
 #endif
-    if (nRet == 0)
+    if (nRet == 0) {
+        m_reticleLabel.m_tail.bVisible = false;
         return;
+    }
     float fDX = pPlayer->m_position.x - pObject->m_position.x;
     float fDY = pPlayer->m_position.y - pObject->m_position.y;
     float fDZ = pPlayer->m_position.z - pObject->m_position.z;

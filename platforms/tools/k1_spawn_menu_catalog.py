@@ -2,6 +2,21 @@
 import hashlib
 import json
 import struct
+from pathlib import Path
+
+# Appearance models are shared by multiple native creature variants.
+CREATURE_MODELS = set("""
+c_bantha c_dewback c_firixa c_gizka c_iriaz c_kataarn c_khounda
+c_khoundb c_kinrath c_mykal c_rakghoul c_rancor c_rancors c_ronto
+c_tach c_terantanak c_tukata c_verkaal c_wraid
+""".split())
+
+HUMANOID_DROID_MODELS = {'p_hk47', 'c_drdprot', 'l_drdprot', 'c_drdassassin', 'c_drdwar'}
+OTHER_DROID_MODELS = {
+    'c_drdastro', 'p_t3m3', 'c_drdmkone', 'c_drdmktwo', 'c_drdmkfour',
+    'c_drdprobe', 'c_drdsentry', 'c_drdspyder', 'c_turret01', 'c_turret02',
+}
+DROID_EXCLUSIONS = {'Badger', 'Cheat Bot', 'VARIABLE', 'lev40_talker'}
 
 FACTIONS = {
     'Black Vulkar': ['Black Vulkar', 'Black Vulkar Captain', 'Black Vulkar Thug', 'Garage Head', 'Vulkar Enforcer', 'Vulkar Gang Boss', 'Vulkar Guard', 'Vulkar Lieutenant'],
@@ -19,10 +34,17 @@ FACTIONS = {
     'Rakata': ['Rakata', 'Rakatan Elite Warrior', 'Rakatan Warrior', 'Elder Elite Warrior', 'Elder Rakata', 'Elder Warrior'],
     'Republic': ['Captive Republic Soldier', 'Republic Soldier'],
     'Sand People (Tuskans)': ['Elite Warrior', 'Holy Warrior', 'Sand People Chieftain', 'Sand People Guard', 'Sand People Warrior'],
+    'Selkath': ['Selkath', 'Insane Selkath', 'Selkath Apprentice', 'Selkath Guard', 'Selkath Thug',
+                'Selkath Officer', 'Selkath Warden', 'Selkath Bartender', 'Selkath Coordinator',
+                'Selkath Port Official'],
     'Sith': ['Sith Acolyte', 'Sith Advanced Trooper', 'Sith Apprentice', 'Sith Assault Trooper', 'Sith Captain', 'Sith Commander', 'Sith Diplomat', 'Sith Duelist', 'Sith Elite Trooper', 'Sith Elite Warrior', 'Sith Governor', 'Sith Grenadier', 'Sith Guard', 'Sith Heavy Trooper', 'Sith Lieutenant', 'Sith Lord', 'Sith Master', 'Sith Patrol Leader', 'Sith Security Officer', 'Sith Soldier', 'Sith Student', 'Sith Teacher', 'Sith Thug', 'Sith Thug Leader', 'Sith Trooper', 'Technician'],
     'Thugs': ['Aqualish Thug', 'Duros Warrior', 'Guard', 'Rodian Crony', 'Rodian Thug', 'Thug', "Twi'lek Thug", 'Lavin Thug'],
     'Trandoshans': ['Trandoshan'],
 }
+
+NAMED_NPCS = json.loads(Path(__file__).with_name('k1-named-npc-sources.json').read_text())
+for name, entry in NAMED_NPCS.items():
+    FACTIONS.setdefault(entry['faction'], []).append(name)
 
 
 def saber_color(raw):
@@ -103,7 +125,7 @@ def metadata(rows, assets, decode, names, indicators=None):
                     appearance.append([slot, rr])
                     if slot in (16, 32):
                         weapons.append(names(item))
-        signature = json.dumps(canonical([stats, loadout]), sort_keys=True)
+        signature = json.dumps(canonical([stats, loadout, row['body']] if row.get('droid') else [stats, loadout]), sort_keys=True)
         key = hashlib.sha256(signature.encode()).hexdigest()[:16]
         if key in signatures:
             assert signatures[key] == signature
@@ -111,10 +133,14 @@ def metadata(rows, assets, decode, names, indicators=None):
         faction = labels.get(row['label'])
         if row['label'] == 'Guard':
             faction = 'Czerka' if 'czerka' in json.dumps(row['appearance_data']).lower() else 'Thugs'
+        if row.get('creature'):
+            faction = 'Creatures'
+        if row.get('droid'):
+            faction = 'Droids'
         assert faction, ('Unmapped NPC', row['label'])
         row['menu'] = {'faction': faction, 'variant': key,
-                       'type_order': FACTIONS[faction].index(row['label']),
-                       'indicator': (indicators or {}).get(key, ' + '.join(weapons) or 'Native loadout'),
+                       'type_order': 0 if row.get('creature') or row.get('droid') else FACTIONS[faction].index(row['label']),
+                       'indicator': (indicators or {}).get(key, ' + '.join(weapons) or ('Unarmed' if row.get('selkath') else 'Native loadout')),
                        'appearance': row['appearance_data'].get('label', row['body']),
                        'appearance_key': hashlib.sha256(json.dumps([row['appearance'], native.get('BodyVariation'), native.get('TextureVar'), appearance]).encode()).hexdigest()[:16]}
     return rows

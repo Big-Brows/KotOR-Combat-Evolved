@@ -156,6 +156,9 @@ enum ExoInputEventId {
     INPUTEVENT_SWITCH_WEAPONS = 265,
 #if KOTOR1
     INPUTEVENT_WALK_MODIFY = 265,         // K1 mobile patch.erf keymap.2da row action265 "WALKMODIFY"
+#ifdef K2_UI_PC
+    INPUTEVENT_SWITCH_STANCE = 266,
+#endif
 #else
     INPUTEVENT_WALK_MODIFY = 268,
 #endif
@@ -178,6 +181,11 @@ enum ExoInputEventId {
     INPUTEVENT_KEYMAP_AXIS_FIRST = INPUTEVENT_AXIS_ACTION_UP_DOWN,
     INPUTEVENT_KEYMAP_AXIS_END = INPUTEVENT_AXIS_ARROW_LEFT_RIGHT + 1,
 };
+
+#if KOTOR1 && defined(K2_UI_PC)
+// Keyboard controls start at 6. This value denotes the separate middle mouse event.
+constexpr int STANCE_BINDING_MIDDLE_MOUSE = 2;
+#endif
 
 // The six input classes. Each has its own event bindings; GetEvents and PollInput read one class.
 enum ExoInputClass {

@@ -270,6 +270,7 @@ Vector CSWBehaviorCameraCombat::DetermineSafePosition(CSWCCreature* pCreature,
 {
     Vector vOut;                        // the scene's hit point
     CHitInfo hit(0, ~CHitInfo::kMaterialTrigger, 0);
+    hit.m_bSkipCameraLightShafts = 1;
     hit.m_bSkipCharactersAndItems = 1;
     Vector vPos = vDesired;
     Vector vToDesired, vSide, vSideOff, vUpOff, vProbe1, vProbe2, vProbe3, vProbe4;

@@ -204,7 +204,7 @@ int CAurFont::TextOutA(char* pszText, int nLength)
                 int nNext = i + nSkip;
                 if (pFont != this) {
                     GLRender::UnlockPool(nPool);
-                    GLRender::RenderObjectsVTC(static_cast<Aurora::AuroraPrimitiveTypes>(3), nPool, static_cast<int>(nVerts));
+                    GLRender::RenderGlyphs(nPool, static_cast<int>(nVerts));
                     if (pFont == 0)
                         return nNext;
                     pVerts = static_cast<CAurFontVertex*>(GLRender::LockPool(nPool, 0, 0, 1));
@@ -261,7 +261,7 @@ int CAurFont::TextOutA(char* pszText, int nLength)
     }
 
     GLRender::UnlockPool(nPool);
-    GLRender::RenderObjectsVTC(static_cast<Aurora::AuroraPrimitiveTypes>(3), nPool, static_cast<int>(nVerts));
+    GLRender::RenderGlyphs(nPool, static_cast<int>(nVerts));
     g_fPenX = 0.0f;
     return nLength;
 }

@@ -1,5 +1,3 @@
-// Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-// Updated for compact model loading on 2026-11-24; see docs/LOCAL_CHANGES.md.
 // Versioned owned-data patches. Source installations are only ever opened for read.
 #include <windows.h>
 #include <bcrypt.h>
@@ -80,6 +78,7 @@ void PrepareArena(const fs::path& package, const fs::path& profile,
     const auto seed = profile / L"saves/000003 - Game2";
     const auto pendingSeed = profile / L"seed-pending";
     bool needsSeed = !fs::exists(seed);
+    bool stagedSeed = false;
     while (std::getline(manifest, line)) {
         std::istringstream row(line);
         std::string name, index, patchName, hash;
@@ -88,6 +87,7 @@ void PrepareArena(const fs::path& package, const fs::path& profile,
         auto destination = profile / Relative(name);
         if (name.compare(0, 6, "saves/") == 0) {
             if (!needsSeed) continue;
+            stagedSeed = true;
             destination = pendingSeed / Relative(name).filename();
         }
         CheckLocalPath(destination);
@@ -150,7 +150,7 @@ void PrepareArena(const fs::path& package, const fs::path& profile,
         file.close(); Require(bool(file));
         Require(MoveFileExW(pending.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE);
     }
-    if (needsSeed) {
+    if (stagedSeed) {
         CheckLocalPath(seed); CheckLocalPath(pendingSeed);
         fs::create_directories(seed.parent_path());
         Require(MoveFileExW(pendingSeed.c_str(), seed.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE);

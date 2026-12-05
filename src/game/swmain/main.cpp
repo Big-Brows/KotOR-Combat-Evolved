@@ -750,6 +750,16 @@ void GameMouseWheel(int x, int y, int nDelta)
     g_pExoInput->BufferEvent(&msg);
 }
 
+#ifdef K2_UI_PC
+void GameMouseMiddle(int x, int y, bool pressed)
+{
+    MSG msg{};
+    msg.message = pressed ? WM_MBUTTONDOWN : WM_MBUTTONUP;
+    msg.lParam = (x & 0xffff) | (y << 16);
+    g_pExoInput->BufferEvent(&msg);
+}
+#endif
+
 // A press restarts the drag; during a minigame a press in the bottom-right corner button is Escape.
 void GameMouseDown(int x, int y)
 {

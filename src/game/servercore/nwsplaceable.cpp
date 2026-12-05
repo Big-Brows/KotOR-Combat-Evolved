@@ -27,6 +27,10 @@
 #include "exolinkedlistinternal.h"
 #include "itemtype.h"
 
+#if KOTOR1 && defined(K2_UI_PC)
+bool K1SandboxUseStation(unsigned long long object, unsigned long long caller);
+#endif
+
 int RenderPlaceableBBox;
 
 void* operator new(size_t size);
@@ -1122,6 +1126,10 @@ void CSWSPlaceable::EventHandler(unsigned int nEventType, unsigned long long nCa
         case CSWSSCRIPTEVENT_EVENTTYPE_ON_USED:  // Only fires while the placeable is interactable
             if (m_bUseable != 0) {
                 m_oidLastUsedBy = nCallerId;
+#if KOTOR1 && defined(K2_UI_PC)
+                if (K1SandboxUseStation(m_objectId, nCallerId))
+                    break;
+#endif
                 g_pVirtualMachine->RunScript(&m_scriptsOn[ON_SCRIPT_USED], m_objectId, 1);
             }
             break;

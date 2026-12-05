@@ -92,7 +92,7 @@ void DualPlayableProbeTick(int& phase,int& ticks,CSWSCreature* player,CSWSCreatu
         auto& p=meleePoise[player->m_objectId];p=MeleePoise();p.percent=50;
         SelectPoiseTiming(p,false,now,true);DelayPoiseRegeneration(p,now);
         bool balance=std::fabs(PlayerMeleeRate()-.85f)<.00001f && PlayerChainLimit()==3 &&
-            GuardPoiseDamage(player)==13 && ParriedPoiseLoss(player)==20 && ParryPoiseReward(player)==15;
+            GuardPoiseDamage(player)==13+StrengthPoiseBonus(player) && ParriedPoiseLoss(player)==20 && ParryPoiseReward(player)==15;
         balance=balance && !AdvancePoiseRegeneration(p,now+2999999,false,true) &&
             AdvancePoiseRegeneration(p,now+3000000,false,true)==1 && p.percent==51 &&
             !AdvancePoiseRegeneration(p,now+3499999,false,true) &&

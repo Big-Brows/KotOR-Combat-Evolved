@@ -1,4 +1,3 @@
-REM Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
 @echo off
 setlocal
 pushd "%~dp0..\.."

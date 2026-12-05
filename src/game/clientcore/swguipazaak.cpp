@@ -1496,10 +1496,10 @@ void CSWGuiPazaakGame::HandlePlayHandCard(int nSlot) {
 
 int CSWGuiPazaakGame::DoGameSequence()
 {
-#if KOTOR1  // K1: the player always opens, no auto-stand, turn lights are label visibility
+#if KOTOR1  // K1 uses label visibility for turn lights.
     switch (m_nGameState) {
     case GAME_STATE_START_SET:
-        m_nGameState = GAME_STATE_PLAYER_TURN;
+        m_nGameState = GAME_STATE_OPPONENT_TURN;
         return 1;
     case GAME_STATE_END_MATCH:
         SetToBeDeleted(0);

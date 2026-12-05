@@ -628,7 +628,7 @@ void CSWGuiFeatsCharGen::OnEnterFeat(unsigned short nFeat)
     }
 
     m_lblName.m_text.m_params.SetStrRef(pFeat->m_nNameStrRef);
-    SetDescription(pFeat->m_nDescriptionStrRef);
+    SetDescription(pFeat->GetDescriptionText());
 #else
     switch (m_nDrawState)
     {
@@ -661,7 +661,7 @@ void CSWGuiFeatsCharGen::OnEnterFeat(unsigned short nFeat)
     }
 
     m_lblName.m_text.m_params.SetStrRef(pFeat->m_nNameStrRef);
-    SetDescription(pFeat->m_nDescriptionStrRef);
+    SetDescription(pFeat->GetDescriptionText());
     AspyrAddButtonIcon(&m_btnSelect, 'x');
 #endif
 }
@@ -833,11 +833,9 @@ void CSWGuiFeatsCharGen::DetermineFeat(unsigned short nFeat, unsigned char& nSta
 // Shows a feat description in LB_DESC: retarget the row's text, clear the box, resize the row to the
 // string's own ideal height (falling back to one font height on an empty string) and re-add it as the
 // box's single selected row.
-void CSWGuiFeatsCharGen::SetDescription(unsigned int nStrRef)
+void CSWGuiFeatsCharGen::SetDescription(const CExoString& description)
 {
-    STR_RES res;
-    g_pTlkTable->Fetch(nStrRef, res, CTlkTable::GENDER_MALE);
-    m_lblDescRow.m_text.m_params.SetText(res.text);
+    m_lblDescRow.m_text.m_params.SetText(description);
 
     m_listBoxDesc.ClearItems();
 
@@ -846,12 +844,12 @@ void CSWGuiFeatsCharGen::SetDescription(unsigned int nStrRef)
     CSWGuiExtent extent = m_lblDescRow.m_extent;
 #if KOTOR1
     // K1: no resolution scaling.
-    if (res.text.GetLength() >= 1)
+    if (description.GetLength() >= 1)
         extent.h = pText->GetIdealHeight();
     else
         extent.h = pText->GetFontHeight();
 #else
-    if (res.text.GetLength() >= 1)
+    if (description.GetLength() >= 1)
         extent.h = pText->GetIdealHeight();
     else
         extent.h = pText->GetFontHeight();

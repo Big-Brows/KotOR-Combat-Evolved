@@ -1,4 +1,3 @@
-# Updated for compact model loading on 2026-11-24; see docs/LOCAL_CHANGES.md.
 """Compare native model poses with compact streams and unchanged raw v0.2 resources."""
 from pathlib import Path
 import argparse, configparser, ctypes as c, json, os, shutil, subprocess, time

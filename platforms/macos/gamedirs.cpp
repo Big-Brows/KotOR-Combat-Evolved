@@ -1,5 +1,3 @@
-// Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-// Updated for KotOR:CE v0.2 on 2026-11-24; see docs/LOCAL_CHANGES.md.
 // gamedirs.cpp -- where the desktop builds find the game: its files (chitin.key, data/, modules/ ...)
 // and the player's (saves/, swkotor.ini), which an installed copy keeps apart.
 //

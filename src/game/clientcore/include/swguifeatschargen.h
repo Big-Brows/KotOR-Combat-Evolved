@@ -46,7 +46,7 @@ public:
     // Reports which of the four feat lists nFeat is in: 0 available, 1 chosen, 2 new, 3 owned,
     // and 4 when it is in none of them.
     void DetermineFeat(unsigned short nFeat, unsigned char& nStatus);
-    void SetDescription(unsigned int nStrRef);
+    void SetDescription(const CExoString& description);
 
     CSWCCreature* m_pCreature;
     CSWGuiPanel*  m_pParentPanel;

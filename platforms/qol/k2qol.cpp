@@ -98,6 +98,9 @@ int  g_dialogPct = 100;
 int  g_rumble = RUMBLE_CONTROLLER;
 int  g_swapFace = 0;            // SDL's A <-> B and X <-> Y (a pad that reports them crossed)
 int  g_fasterMovement = 1;      // the drive speed x1.3, as KOTOR 1 on Android
+int  g_modernExploration = 0;
+int  g_forceSpeedBlur = 1;
+int  g_toggleWalk = 0;
 #ifdef K2_QOL_K1
 int  g_achievements = 1;        // KOTOR 1's local achievements: recorded and announced
 #endif
@@ -181,6 +184,12 @@ void load_settings() {
                 g_swapFace = atoi(v) != 0;
             } else if (!strcasecmp(line, "FasterMovement")) {
                 g_fasterMovement = atoi(v) != 0;
+            } else if (!strcasecmp(line, "ModernExploration")) {
+                g_modernExploration = atoi(v) != 0;
+            } else if (!strcasecmp(line, "ToggleWalk")) {
+                g_toggleWalk = atoi(v) != 0;
+            } else if (!strcasecmp(line, "ForceSpeedBlur")) {
+                g_forceSpeedBlur = atoi(v) != 0;
 #ifdef K2_QOL_K1
             } else if (!strcasecmp(line, "Achievements")) {
                 g_achievements = atoi(v) != 0;
@@ -238,6 +247,11 @@ void save_settings() {
     fprintf(f, "[Display]\nDialogTextScale=%d\n", g_dialogPct);
 #endif
     fprintf(f, "[Gameplay]\nFasterMovement=%d\n", g_fasterMovement);
+    fprintf(f, "ModernExploration=%d\n", g_modernExploration);
+#ifdef K2_QOL_K1
+    fprintf(f, "ForceSpeedBlur=%d\n", g_forceSpeedBlur);
+    fprintf(f, "ToggleWalk=%d\n", g_toggleWalk);
+#endif
 #ifdef K2_QOL_K1
     fprintf(f, "Achievements=%d\n", g_achievements);
 #endif
@@ -441,6 +455,29 @@ extern "C" void k2qol_set_swap_face_buttons(int bOn) {
 }
 
 extern "C" int k2qol_faster_movement(void) { return g_fasterMovement; }
+extern "C" int k1qol_modern_exploration() { return g_modernExploration; }
+extern "C" void k1qol_set_modern_exploration(int enabled) {
+    if ((enabled != 0) == (g_modernExploration != 0))
+        return;
+    g_modernExploration = enabled != 0;
+    save_settings();
+}
+
+extern "C" int k1qol_toggle_walk() { return g_toggleWalk; }
+extern "C" void k1qol_set_toggle_walk(int enabled) {
+    if ((enabled != 0) == (g_toggleWalk != 0))
+        return;
+    g_toggleWalk = enabled != 0;
+    save_settings();
+}
+
+extern "C" int k1qol_force_speed_blur() { return g_forceSpeedBlur; }
+extern "C" void k1qol_set_force_speed_blur(int enabled) {
+    if ((enabled != 0) == (g_forceSpeedBlur != 0))
+        return;
+    g_forceSpeedBlur = enabled != 0;
+    save_settings();
+}
 
 extern "C" void k2qol_set_faster_movement(int bOn) {
     if ((bOn != 0) == (g_fasterMovement != 0)) return;

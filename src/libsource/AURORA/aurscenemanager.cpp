@@ -580,7 +580,7 @@ int HitPartOnBSPNode(BSPNode* pNode, Vector vStart, Vector vEnd, Vector* pvHit)
         }
     }
 
-    if (hitcheck_static_trimesh_parts != 0) {
+    if (hitcheck_static_trimesh_parts != 0 || CurrentHitInfo->m_bIncludeRoomMeshes) {
         for (int64_t i = 0; i < pNodeData->m_meshes.m_count; i++) {
             if (BoxIntersect(vStart, vEnd, pNodeData->m_meshes.m_pData[i]->m_vBBoxMin,
                              pNodeData->m_meshes.m_pData[i]->m_vBBoxMax)

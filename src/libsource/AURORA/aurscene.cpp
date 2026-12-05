@@ -554,6 +554,8 @@ CHitInfo::CHitInfo(int a, int b, int c)
     m_bHonorIgnoreHitCheck = 0;
     m_bSkipRooms = 0;
     m_bIncludeEffects = 0;
+    m_bIncludeRoomMeshes = 0;
+    m_bSkipCameraLightShafts = 0;
     ClearOutput();
 }
 
@@ -569,6 +571,8 @@ void CHitInfo::Reset(int a, int b, int c)
     m_bHonorIgnoreHitCheck = 0;
     m_bSkipRooms = 0;
     m_bIncludeEffects = 0;
+    m_bIncludeRoomMeshes = 0;
+    m_bSkipCameraLightShafts = 0;
     ClearOutput();
 }
 

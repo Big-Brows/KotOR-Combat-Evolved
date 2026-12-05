@@ -1,4 +1,5 @@
 #pragma once
+#include "k1sandboxmodule.h"
 #include "k2stdint.h"
 
 // The class-selection panel, with six preview tiles, four labels, BTN_BACK and the module to
@@ -60,6 +61,10 @@ public:
 
     // Starts the game with the chosen class and module once char-gen finishes.
     void BeginPlayGame();
+#if KOTOR1 && defined(K2_UI_PC)
+    bool IsSandboxPreview() const { return m_sModuleName.IsEmpty(); }
+    bool IsSandboxDestination() const { return K1IsSandboxModule(m_sModuleName); }
+#endif
 
     char m_aReserved1[8];
 

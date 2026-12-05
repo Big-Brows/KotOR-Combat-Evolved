@@ -1,6 +1,3 @@
-// Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-// Updated for KotOR:CE v0.2 on 2026-11-24; see docs/LOCAL_CHANGES.md.
-// Updated for compact model loading on 2026-11-24; see docs/LOCAL_CHANGES.md.
 // KotOR:CE portable arena launcher, built on K12. No private settings are embedded.
 #include <windows.h>
 #include <shellapi.h>
@@ -41,15 +38,16 @@ static void Env(const wchar_t* key, const std::wstring& value) {
 static int Run() {
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool detect = false, smoke = false, prepare = false;
+    bool detect = false, smoke = false, prepare = false, developer = false;
     fs::path game, jka;
     for (int i = 1; i < argc; ++i) {
         if (wcscmp(argv[i], L"--detect") == 0) detect = quiet = true;
         else if (wcscmp(argv[i], L"--smoke") == 0) smoke = quiet = true;
         else if (wcscmp(argv[i], L"--prepare-only") == 0) prepare = quiet = true;
+        else if (wcscmp(argv[i], L"--developer") == 0) developer = true;
         else if (wcscmp(argv[i], L"--game-dir") == 0 && i + 1 < argc) game = argv[++i];
         else if (wcscmp(argv[i], L"--jka-dir") == 0 && i + 1 < argc) jka = argv[++i];
-        else { LocalFree(argv); return Fail(L"Supported: --detect, --smoke, --prepare-only, --game-dir PATH, --jka-dir PATH", 2); }
+        else { LocalFree(argv); return Fail(L"Supported: --detect, --smoke, --prepare-only, --developer, --game-dir PATH, --jka-dir PATH", 2); }
     }
     LocalFree(argv);
     wchar_t module[32768];
@@ -91,6 +89,33 @@ static int Run() {
     if (lock == INVALID_HANDLE_VALUE) return Fail(L"This portable copy is already running or its folder is not writable.", 7);
     struct Lock { HANDLE h; ~Lock() { CloseHandle(h); } } guard{lock};
     PrepareArena(package, profile, fs::absolute(game), fs::absolute(jka));
+    const bool bundledSandbox = fs::is_regular_file(profile / L"modules/sandbox.txt");
+    if (bundledSandbox) Env(L"K1_SANDBOX_DEVELOPER", L"1");
+    const auto preview = package.parent_path().parent_path() / L"sandbox-menu/dune-profile";
+    const auto duneModule = preview / L"modules/k1sbdune.mod";
+    if (developer && fs::is_regular_file(duneModule)) {
+        const auto destination = profile / L"modules/k1sbdune.mod";
+        CheckLocalPath(destination);
+        fs::create_directories(destination.parent_path());
+        fs::copy_file(duneModule, destination, fs::copy_options::overwrite_existing);
+        const auto manifest = duneModule.parent_path() / L"sandbox.txt";
+        if (fs::is_regular_file(manifest)) {
+            for (const auto& entry : fs::directory_iterator(duneModule.parent_path())) {
+                const auto name = entry.path().filename();
+                if (entry.is_regular_file() && name.extension() == L".mod" &&
+                    name.wstring().compare(0, 5, L"k1sb_") == 0) {
+                    CheckLocalPath(destination.parent_path() / name);
+                    fs::copy_file(entry.path(), destination.parent_path() / name,
+                                  fs::copy_options::overwrite_existing);
+                }
+            }
+            CheckLocalPath(destination.parent_path() / manifest.filename());
+            fs::copy_file(manifest, destination.parent_path() / manifest.filename(),
+                          fs::copy_options::overwrite_existing);
+        }
+        Env(L"K1_SANDBOX_DEVELOPER", L"1");
+        Env(L"K1_SANDBOX_PREVIEW_SAVES", (preview / L"saves").wstring());
+    }
     if (prepare) return 0;
     const auto ini = profile / L"swkotor.ini";
     if (!fs::exists(ini)) {
@@ -105,11 +130,16 @@ static int Run() {
     }
     Env(L"K2_ASSET_DIR", fs::absolute(game).wstring()); Env(L"K2_USER_DIR", profile.wstring());
     for (const auto* key : {L"K2_CLOUDSAVES", L"K2_WORKSHOP", L"K2_LOGFILE"}) Env(key, L"0");
-    for (const auto* key : {L"K2_SKIP_MOVIES", L"K1_ENGAGE_PROTOTYPE", L"K1_ENGAGE_SANDBOX",
+    Env(L"K2_SKIP_MOVIES", smoke ? L"1" : L"0");
+    for (const auto* key : {L"K1_ENGAGE_PROTOTYPE", L"K1_ENGAGE_SANDBOX",
         L"K1_ENGAGE_RED", L"K1_ENGAGE_PURPLE", L"K1_ENGAGE_DISMEMBERMENT", L"K1_ENGAGE_ANATOMICAL_RIG",
-        L"K1_ENGAGE_VIEW_PITCH", L"K1_ENGAGE_ARENA", L"K1_ENGAGE_ENEMY_AI", L"K1_ENGAGE_DARK_JEDI"}) Env(key, L"1");
+        L"K1_ENGAGE_VIEW_PITCH", L"K1_ENGAGE_ARENA", L"K1_ENGAGE_ENEMY_AI", L"K1_ENGAGE_DARK_JEDI", L"K1_ENGAGE_STORY"}) Env(key, L"1");
     Env(L"K1_ENGAGE_NPC_TYPE", L"dark-jedi"); Env(L"K1_WINDOW", L"1280x720");
     Env(L"K2_INPUT", smoke ? L"100:key:40;1200:quit:0" : L"100:key:40");
+    if (!smoke && (developer || bundledSandbox)) {
+        SetEnvironmentVariableW(L"K1_ENGAGE_ARENA", nullptr);
+        SetEnvironmentVariableW(L"K2_INPUT", nullptr);
+    }
     if (smoke) { Env(L"K2_HIDDEN", L"1"); Env(L"K1_PORTABLE_SMOKE",L"1"); }
     if (smoke && fs::exists(package / L"data/lazy-models-v1")) Env(L"K1_PORTABLE_MODEL_TEST",L"1");
     const auto exe = package / L"bin/k1.exe";

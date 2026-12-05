@@ -1,5 +1,3 @@
-# Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-# Updated for KotOR:CE v0.2 on 2026-11-24; see docs/LOCAL_CHANGES.md.
 param([ValidatePattern('^[a-zA-Z0-9_]{1,16}$')][string]$PlayerWeapon, [switch]$GrenadeMineProbe, [switch]$MeleeHitMoving, [switch]$MeleeHitOpponentAi, [switch]$MeleeHitProbe, [switch]$Story, [switch]$NpcCombatPolicyProbe, [switch]$StoryCombatProbe, [switch]$WookieeGamorreanProbe, [switch]$SaberMarkProbe, [switch]$ArmorProbe, [switch]$NpcDismemberProbe, [switch]$NativeNpcProbe, [switch]$RedPrototype, [switch]$RedProbe, [switch]$DualGripBaseline, [switch]$PresentationProbe, [switch]$YellowNativeGaitBaseline, [switch]$YellowNativeGaitProbe, [switch]$DualPlayerParryProbe, [switch]$ContactTiming, [switch]$DualSandboxProbe, [switch]$DualPrototype, [switch]$DualProbe, [switch]$DualExitProbe, [switch]$SaberSwitchProbe, [switch]$FontProbe, [switch]$Sandbox, [switch]$SandboxProbe, [ValidateSet("dark-jedi","dark-jedi-staff")][string]$NpcType="dark-jedi", [switch]$StaffForceContactProbe, [switch]$StaffArcProbe, [switch]$StaffContactProbe, [switch]$CursorProbe, [switch]$StaffPrototype, [switch]$StaffProbe, [switch]$Smoke, [switch]$DarkJediProbe, [switch]$CorpseProbe, [switch]$Probe, [switch]$Integration, [switch]$Arena, [switch]$ArenaProbe, [switch]$ControlProbe, [switch]$RigDiagnosis, [switch]$RigCandidate, [switch]$NativeGrip, [switch]$RigSourceOnly, [switch]$AnatomicalRig, [switch]$MissingRigProbe, [switch]$ElbowRig, [switch]$AimPitch, [switch]$EnemyAI, [switch]$Gunner, [switch]$NpcProbe, [switch]$Rifle, [switch]$NpcNavProbe, [switch]$NpcCrashProbe, [switch]$ForceTargetProbe, [switch]$UtilityProbe, [switch]$PoiseProbe, [switch]$PoiseRenderProbe, [switch]$PoiseMeterProbe, [switch]$PoiseRegenProbe, [switch]$ClashProbe, [switch]$ParryProbe, [switch]$Dismember, [switch]$DismemberModelProbe, [switch]$DismemberProbe, [switch]$DismemberContactProbe, [switch]$DismemberLethalProbe)
 $ErrorActionPreference = 'Stop'
 if ($MeleeHitMoving -or $MeleeHitOpponentAi) { $MeleeHitProbe=$true }
@@ -221,7 +219,7 @@ try {
         }
         $cutRoot=Join-Path $repo 'platforms/out/npc-dismemberment'
         $cutReport=Get-Content -LiteralPath (Join-Path $cutRoot 'runtime-report.json') -Raw | ConvertFrom-Json
-        if (!$cutReport.component_pass -or $cutReport.bodies -ne 42 -or $cutReport.cut_pairs -ne 334 -or $cutReport.tusken_legs -ne $false) { throw 'Incomplete NPC dismemberment preparation.' }
+        if (!$cutReport.component_pass -or $cutReport.bodies -lt 42 -or $cutReport.cut_pairs -ne (8 * $cutReport.bodies - 2) -or $cutReport.tusken_legs -ne $false) { throw 'Incomplete NPC dismemberment preparation.' }
         foreach ($entry in $cutReport.files.PSObject.Properties) {
             if ($entry.Name -ne 'k1npccuts.2da' -and $entry.Name -notmatch '^k1c[a-f0-9]{12}\.(mdl|mdx)$') { throw 'Invalid NPC cut asset name.' }
             $source=Join-Path $cutRoot "assets/$($entry.Name)"
@@ -554,7 +552,8 @@ try {
             return
         }
         if ($NpcDismemberProbe) {
-            if ($log -notmatch 'K1_NPC_CUT_MODELS_PASS bodies=42 pairs=334 models=668 ' -or $log -notmatch 'K1_NPC_CUT_LIVE_PASS bodies=\d+ deaths=\d+ cleanup=1 tusken_legs=0' -or [regex]::Matches($log,'K1_NPC_CUT_TUSKEN_LEG_REJECT').Count -ne 2 -or $log -match 'K1_NPC_CUT_\w*FAIL') { throw 'NPC dismemberment verification failed; inspect isolated log.' }
+            $expectedCuts = "K1_NPC_CUT_MODELS_PASS bodies=$($cutReport.bodies) pairs=$($cutReport.cut_pairs) models=$(2 * $cutReport.cut_pairs) "
+            if (!$log.Contains($expectedCuts) -or $log -notmatch 'K1_NPC_CUT_LIVE_PASS bodies=\d+ deaths=\d+ cleanup=1 tusken_legs=0' -or [regex]::Matches($log,'K1_NPC_CUT_TUSKEN_LEG_REJECT').Count -ne 2 -or $log -match 'K1_NPC_CUT_\w*FAIL') { throw 'NPC dismemberment verification failed; inspect isolated log.' }
         }
         if ($NativeNpcProbe) {
             $catalog=Get-Content -LiteralPath (Join-Path $nativeNpcRoot 'catalog-report.json') -Raw | ConvertFrom-Json

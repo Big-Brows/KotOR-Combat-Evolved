@@ -181,6 +181,11 @@ extern const unsigned int materialTranslationTable[];
 extern const unsigned int colorTrackingTranslationTable[];
 extern const unsigned int lightTranslationTable[];
 extern const int queryTranslationTable[2];
+#if KOTOR1 && defined(_WIN32) && defined(K2_HOST_BUILD)
+extern "C" int k1host_begin_glyph_draw();
+extern "C" void k1host_end_glyph_draw(int previousProgram);
+#endif
+
 extern const unsigned int primTypeTranslationTable[];
 extern const unsigned int texParamTargetTranslationTable[];
 extern const unsigned int texParamTranslationTable[];
@@ -503,7 +508,7 @@ public:
     static unsigned int GetPoolSize(unsigned int nPool);
     static void ResizePool(unsigned int nPool, unsigned int nSize);
 
-    static void RenderObjectsVTC(Aurora::AuroraPrimitiveTypes eType, unsigned int nPool, int nCount);
+    static void RenderGlyphs(unsigned int nPool, int nCount);
 
     static void DrawElements(Aurora::AuroraPrimitiveTypes eType, unsigned int nCount,
                              unsigned int nOffset, unsigned int nPool);

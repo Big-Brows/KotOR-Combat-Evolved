@@ -96,6 +96,33 @@ CSWGuiInGameOptions::CSWGuiInGameOptions(CSWGuiManager* pGuiManager)
 #endif
     }
 
+#if KOTOR1 && defined(K2_UI_PC) && defined(K2_QOL_CONTROLLER)
+    auto& sound = m_aButtons[6];
+    auto& quit = m_aButtons[7];
+    const int top = m_aButtons[0].m_extent.y;
+    const int pitch = (quit.m_extent.y - top) / 8;
+    CSWGuiExtent extent = sound.m_extent;
+    extent.y = top + 7 * pitch;
+    if (extent.h > pitch)
+        extent.h = pitch;
+    m_btnUnbound.Initialize(extent, &sound);
+    m_btnUnbound.m_text.m_params.SetText(CExoString("Other Settings"));
+    m_btnUnbound.AddEvent(INPUTEVENT_GUI_A, this,
+        static_cast<void (CSWGuiObject::*)(CSWGuiControl*)>(&CSWGuiInGameOptions::OnOtherSettings));
+    m_btnUnbound.m_moveToControls[0] = &sound;
+    m_btnUnbound.m_moveToControls[2] = &quit;
+    sound.m_moveToControls[2] = &m_btnUnbound;
+    quit.m_moveToControls[0] = &m_btnUnbound;
+    AddControl(&m_btnUnbound);
+    for (int i = 0; i < 8; ++i) {
+        auto row = m_aButtons[i].m_extent;
+        row.y = top + (i == 7 ? 8 : i) * pitch;
+        if (row.h > pitch)
+            row.h = pitch;
+        static_cast<CSWGuiControl*>(&m_aButtons[i])->SetExtent(row);
+    }
+#endif
+
     // The exit button takes the base panel's B-button handler.
     m_btnExit.m_tail.bFocusOnHover = 0;
     m_btnExit.AddEvent(INPUTEVENT_GUI_A, this,
@@ -197,6 +224,16 @@ void CSWGuiInGameOptions::OnSound(CSWGuiControl* pControl)
         m_pGuiManager->AddPanel(pPanel, 3, 1);
     }
 }
+
+#if KOTOR1 && defined(K2_UI_PC) && defined(K2_QOL_CONTROLLER)
+void K2QolOpenOtherSettings(CSWGuiManager* manager);
+
+void CSWGuiInGameOptions::OnOtherSettings(CSWGuiControl* control)
+{
+    if (control->m_tail.nCurrentEventArg)
+        K2QolOpenOtherSettings(m_pGuiManager);
+}
+#endif
 
 // Reuses the shared solo-mode query box instead of allocating a page, and only re-arms it.
 void CSWGuiInGameOptions::OnQuit(CSWGuiControl* pControl)

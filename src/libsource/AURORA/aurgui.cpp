@@ -1060,6 +1060,21 @@ void CAurGUIStringInternal::Draw(float fAlpha)
         m_spFontTextureD2.m_pObject->Bind();
 #endif
 
+#if defined(_WIN32) && defined(K2_HOST_BUILD)
+    bool sharpenGlyphs = true;
+    int previousGlyphProgram = k1host_begin_glyph_draw();
+    const auto selectGlyphShader = [&](bool sharpen) {
+        if (sharpenGlyphs == sharpen)
+            return;
+        ASLgl::glEnd();
+        if (sharpen)
+            previousGlyphProgram = k1host_begin_glyph_draw();
+        else
+            k1host_end_glyph_draw(previousGlyphProgram);
+        sharpenGlyphs = sharpen;
+        GLRender::BeginImmediatePrimitive(Aurora::kPrimQuads);
+    };
+#endif
     GLRender::BeginImmediatePrimitive(Aurora::kPrimQuads);
 
 #ifdef K2_HOST_BUILD
@@ -1225,6 +1240,9 @@ void CAurGUIStringInternal::Draw(float fAlpha)
                             fGap = fW * 0.6f;
                         }
 #endif
+#if defined(_WIN32) && defined(K2_HOST_BUILD)
+                        selectGlyphShader(c > 31);
+#endif
                         GLRender::SetVertexColor(c > 31 ? nColor : nWhiteColor);
 #ifdef K2_HOST_BUILD
                         // Linear filtering at a cell's top or bottom edge blends in the row of
@@ -1288,6 +1306,9 @@ void CAurGUIStringInternal::Draw(float fAlpha)
                                         static_cast<float>(CAurGUIDraw::cm_nViewportStack
                                             [CAurGUIDraw::cm_nCurrentViewport]
                                                 .nHeight));
+#if defined(_WIN32) && defined(K2_HOST_BUILD)
+                selectGlyphShader(true);
+#endif
                 GLRender::SetVertexColor(nColor);
                 ASLgl::glTexCoord2f(pFontInfo->m_aMin[45].x - 0.0001f,
                                     pFontInfo->m_aMin[45].y - 0.0001f);
@@ -1314,6 +1335,10 @@ void CAurGUIStringInternal::Draw(float fAlpha)
     }
 
     ASLgl::glEnd();
+#if defined(_WIN32) && defined(K2_HOST_BUILD)
+    if (sharpenGlyphs)
+        k1host_end_glyph_draw(previousGlyphProgram);
+#endif
     GLRender::Enable(Aurora::kCapLighting);
 #else
     static volatile float s_skipXAmount = 0.01125f;   // the gap a gamepad glyph leaves behind
@@ -2140,6 +2165,25 @@ void CAurGUIImageInternal::DrawBuffered(float x, float y, float w, float h, unsi
         CAurGUIImage::cm_nGUIBufferSizeUsed = nUsed + 20;
     }
 }
+
+#if KOTOR1 && defined(K2_UI_PC)
+void CAurGUIImageInternal::DrawSlice(int x, int y, int width, int height, float left, float top,
+                                    float right, float bottom, const Vector& color, float alpha)
+{
+    if (noguirender || width <= 0 || height <= 0)
+        return;
+
+    DrawBuffered(x, y, width, height, 0, 0.0f, color, alpha);
+    const int stride = cm_bIsVTC ? 6 : 5;
+    float* vertex = cm_fGUIBuffer + cm_nGUIBufferSizeUsed - 4 * stride;
+    for (int i = 0; i < 4; ++i, vertex += stride) {
+        float& u = vertex[stride - 2];
+        float& v = vertex[stride - 1];
+        u = left + (right - left) * u;
+        v = 1.0f - bottom + (bottom - top) * v;
+    }
+}
+#endif
 
 // Creates an image widget through the texture overload when there is a name to bind, the default
 // constructor otherwise; the image widgets all go through this factory.

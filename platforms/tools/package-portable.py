@@ -1,6 +1,3 @@
-# Modified for KotOR:CE on 2026-11-16; see docs/LOCAL_CHANGES.md.
-# Updated for KotOR:CE v0.2 on 2026-11-24; see docs/LOCAL_CHANGES.md.
-# Updated for compact model loading on 2026-11-24; see docs/LOCAL_CHANGES.md.
 """Create an ignored, explicit-file portable candidate; never publishes or ships raw game files.
 Run with the Python interpreter already configured in the developer CMake cache.
 The owned-data patch API is documented at learn.microsoft.com/windows/win32/devnotes/msdelta.
@@ -98,7 +95,17 @@ def package_release(args):
     for row in (profile/'override/k1npccuts.2da').read_text().splitlines()[3:]:
         cells=row.split()
         for index in [5,6]:native[cells[index]]=cells[2] if cells[2]!='****' else cells[1]
-    targets=[('override/'+name,profile/'override'/name) for name in sorted(names)]
+    def override_source(name):
+        path = profile / 'override' / name
+        if path.is_file():
+            return path
+        # The compact development profile no longer needs deployed duplicates.
+        for directory in ('armor-rigs', 'unnamed-melee-npcs', 'npc-dismemberment'):
+            asset = REPO / 'platforms/out' / directory / 'assets' / name
+            if asset.is_file():
+                return asset
+        return path
+    targets=[('override/'+name,override_source(name)) for name in sorted(names)]
     targets += [(name,profile/name) for name in previous if not name.startswith('override/')]
     output.mkdir();(output/'data').mkdir();(output/'bin').mkdir()
     def add_base(value):
