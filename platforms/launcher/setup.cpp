@@ -6,6 +6,8 @@
 #include <sstream>
 #include <vector>
 #include <stdexcept>
+#include <map>
+#include <set>
 #include "setup.h"
 namespace fs = std::filesystem;
 using Bytes = std::vector<unsigned char>;
@@ -53,6 +55,39 @@ static fs::path Relative(const std::string& text) {
     for (const auto& part : path) Require(part != L".." && part != L".");
     return path;
 }
+static bool PatchFilename(const std::string& text) {
+    return text.size() > 6 && text.size() <= 240 && text.compare(text.size()-6, 6, ".delta") == 0 &&
+        text.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") == std::string::npos;
+}
+
+static void RetireCopiedPatches(const fs::path& store, const std::set<std::string>& migrated) {
+    // Keep copies used by any legacy descriptor left outside the current manifest.
+    std::set<std::string> retained;
+    for (const auto& entry : fs::directory_iterator(store.parent_path())) {
+        const auto ext = entry.path().extension();
+        if (ext != L".mdl" && ext != L".mdx") continue;
+        CheckLocalPath(entry.path());
+        std::ifstream file(entry.path(), std::ios::binary);
+        if (!file) return; // An unreadable descriptor could still need a legacy patch.
+        char descriptor[135];
+        if (file.read(descriptor, sizeof descriptor) && memcmp(descriptor, "KLM1\n", 5) == 0)
+            retained.emplace(descriptor + 70, 64);
+    }
+    for (const auto& hash : migrated) {
+        if (retained.count(hash)) continue;
+        const auto path = store / (hash + ".delta");
+        CheckLocalPath(path);
+        std::error_code error;
+        if (!fs::is_regular_file(path, error)) continue;
+        try {
+            if (FileHash(path) == hash)
+                fs::remove(path, error); // A busy file can be retried on the next launch.
+        } catch (const std::runtime_error&) {
+            // Cleanup is optional. A locked copy does not prevent the game from starting.
+        }
+    }
+}
+
 void PrepareArena(const fs::path& package, const fs::path& profile,
                   const fs::path& game, const fs::path& jka) {
     // The two versioned tables are deliberately plain relative names and hashes.
@@ -73,6 +108,8 @@ void PrepareArena(const fs::path& package, const fs::path& profile,
     }
     Require(!bases.empty());
     const bool lazyModels = fs::exists(package / L"data/lazy-models-v1");
+    const bool directPatches = fs::exists(package / L"data/direct-model-patches-v1");
+    std::map<fs::path, std::set<std::string>> migratedPatches;
     std::ifstream manifest(package / L"data/patches.tsv");
     Require(bool(manifest));
     const auto seed = profile / L"saves/000003 - Game2";
@@ -98,7 +135,12 @@ void PrepareArena(const fs::path& package, const fs::path& profile,
         if (!lazy && fs::exists(destination) && FileHash(destination) == hash) continue;
         auto sourceIndex = std::stoull(index);
         Require(sourceIndex < bases.size());
-        auto patch = Read(package / L"data" / Relative(patchName));
+        const auto patchPath = package / L"data" / Relative(patchName);
+        if (lazy && directPatches) {
+            Require(PatchFilename(patchName));
+            CheckLocalPath(patchPath);
+        }
+        auto patch = Read(patchPath);
         auto& base = bases[sourceIndex];
         if (lazy) {
             // These are content-addressed inputs, not reconstructed resources. The
@@ -117,8 +159,14 @@ void PrepareArena(const fs::path& package, const fs::path& profile,
                 Require(MoveFileExW(pending.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE);
             };
             put(store / (baseHash + ".base"), base, baseHash);
-            put(store / (patchHash + ".delta"), patch, patchHash);
-            std::string descriptor = "KLM1\n" + baseHash + "\n" + patchHash + "\n" + hash + "\n";
+            std::string descriptor;
+            if (directPatches) {
+                descriptor = "KLM2\n" + baseHash + "\n" + patchHash + "\n" + hash + "\n" + patchName + "\n";
+                migratedPatches[store].insert(patchHash);
+            } else {
+                put(store / (patchHash + ".delta"), patch, patchHash);
+                descriptor = "KLM1\n" + baseHash + "\n" + patchHash + "\n" + hash + "\n";
+            }
             Bytes data(descriptor.begin(), descriptor.end());
             put(destination, data, Hash(data.data(), data.size()));
             continue;
@@ -155,4 +203,6 @@ void PrepareArena(const fs::path& package, const fs::path& profile,
         fs::create_directories(seed.parent_path());
         Require(MoveFileExW(pendingSeed.c_str(), seed.c_str(), MOVEFILE_WRITE_THROUGH) != FALSE);
     }
+    for (const auto& [store, migrated] : migratedPatches)
+        RetireCopiedPatches(store, migrated);
 }

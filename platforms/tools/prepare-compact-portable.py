@@ -23,6 +23,7 @@ def main():
     shutil.copy2(REPO/'platforms/out/launcher-build/KotOR-CE.exe',output/'KotOR-CE.exe')
     shutil.copy2(REPO/'platforms/out/k1-private-pc/windows/k1.exe',output/'bin/k1.exe')
     (output/'data/lazy-models-v1').write_text('KLM1\n',encoding='ascii')
+    (output/'data/direct-model-patches-v1').write_text('KLM2\n',encoding='ascii')
     with (output/'README.txt').open('a',encoding='utf-8') as f:
         f.write('\nCOMPACT CANDIDATE: MDL/MDX resources remain compressed. Requested models\n'
                 'are validated and reconstructed into delete-on-close temporary streams.\n'

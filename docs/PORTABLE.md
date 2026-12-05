@@ -3,7 +3,11 @@
 ## Compact model storage (local candidate)
 
 `package-portable.py --compact-models` opts a new package into lossless on-demand
-MDL/MDX loading. Alternatively, `prepare-compact-portable.py --package EXISTING
+MDL/MDX loading. Packages with `data/direct-model-patches-v1` reuse the model
+patches already shipped in `data`, using the KLM2 descriptor format. Setup
+removes verified duplicate cache copies after the descriptors are ready and
+retains any patches still used by older descriptors. Alternatively,
+`prepare-compact-portable.py --package EXISTING
 --output NEW` reuses an existing verified package and current built executables.
 Use a fresh ignored output directory. Existing v0.2 artifacts remain unchanged.
 

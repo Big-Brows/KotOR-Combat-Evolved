@@ -25,13 +25,22 @@ def main():
     for row in models:
         b=(package/'user-data'/row['file']).read_bytes()
         fields=b.decode('ascii').splitlines()
-        assert len(b)==200 and fields[0]=='KLM1' and fields[3]==row['sha256']
+        assert fields[3]==row['sha256']
+        if fields[0]=='KLM2':
+            assert len(fields)==5
+            assert sha((package/'data'/fields[4]).read_bytes())==fields[2]
+        else:
+            assert len(b)==200 and fields[0]=='KLM1'
     if not args.fixtures_only:
         run(['--all',package/'user-data/override'])
     # Multi-chunk and empty targets, plus ordinary-file pass-through.
     spec=importlib.util.spec_from_file_location('pack',REPO/'platforms/tools/package-portable.py')
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
     store=audit/'.k1models';store.mkdir()
+    direct=audit/'direct fixture'
+    data_dir=direct/'data';data_dir.mkdir(parents=True)
+    override=direct/'user-data/override'
+    direct_store=override/'.k1models';direct_store.mkdir(parents=True)
     base=b'owned-data-test-base'*4096
     for label,target in [('multi',bytes(range(256))*(65536+17)),('empty',b'')]:
         patch=m.delta(base,target)
@@ -41,6 +50,12 @@ def main():
         valid=('KLM1\n'+sha(base)+'\n'+sha(patch)+'\n'+sha(target)+'\n').encode('ascii')
         descriptor.write_bytes(valid); reference=audit/(label+'.raw');reference.write_bytes(target)
         run([descriptor,reference]);run([reference,reference])
+        deployed=override/(label+'.mdl')
+        packaged=data_dir/(label+'.delta')
+        packaged.write_bytes(patch)
+        (direct_store/(sha(base)+'.base')).write_bytes(base)
+        linked=b'KLM2'+valid[4:]+packaged.name.encode('ascii')+b'\n'
+        deployed.write_bytes(linked);run([deployed,reference])
         if label=='multi':
             bad=[valid[:-1],valid+b'x',valid[:5]+b'../'+valid[8:],valid[:-65]+b'0'*64+b'\n']
             for contents in bad:
@@ -55,6 +70,12 @@ def main():
             (store/(sha(corrupt)+'.delta')).write_bytes(corrupt)
             descriptor.write_bytes(('KLM1\n'+sha(base)+'\n'+sha(corrupt)+'\n'+sha(target)+'\n').encode('ascii'))
             run([descriptor],1);descriptor.write_bytes(valid)
+            deployed.write_bytes(linked.replace(b'multi.delta\n',b'../multi.delta\n'))
+            run([deployed],1)
+            deployed.write_bytes(linked)
+            packaged.write_bytes(patch[:-1]+bytes([patch[-1]^1]));run([deployed],1)
+            packaged.unlink();run([deployed],1)
+            packaged.write_bytes(patch);run([deployed,reference])
     total=sum(f.stat().st_size for f in (package/'user-data').rglob('*') if f.is_file())
     report=dict(model_count=len(models),all_model_streams_checked=not args.fixtures_only,raw_model_bytes=sum(r['bytes'] for r in models),
                 installed_generated_bytes=total,checks=checks,passed=True)

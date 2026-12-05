@@ -98,14 +98,29 @@ File Temporary() {
     if (!f) { _close(fd); Check(false); }
     return File(f, &fclose);
 }
-File Restore(FILE* descriptor, const fs::path& path) {
-    // All descriptor fields are fixed-length lowercase hashes, never arbitrary paths.
-    char text[196]; Check(fread(text, 1, sizeof text, descriptor) == 195 && feof(descriptor));
-    std::string s(text, 195);
+File Restore(FILE* descriptor, const fs::path& path, bool directPatch) {
+    // Legacy descriptors end at the hashes. The new format appends one package filename.
+    char text[437];
+    const auto length = fread(text, 1, sizeof text, descriptor);
+    Check(length >= 195 && feof(descriptor));
+    std::string s(text, length);
     Check(s[64] == '\n' && s[129] == '\n' && s[194] == '\n');
     std::string baseHash = s.substr(0,64), patchHash = s.substr(65,64), targetHash = s.substr(130,64);
     Check(Hex(baseHash) && Hex(patchHash) && Hex(targetHash));
     Local(path);
+    auto store = path.parent_path() / L".k1models";
+    auto patchPath = store / (patchHash + ".delta");
+    if (directPatch) {
+        Check(length > 202 && length <= 436 && s.back() == '\n');
+        auto name = s.substr(195, length - 196);
+        Check(name.compare(name.size()-6, 6, ".delta") == 0 &&
+              name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.") == std::string::npos);
+        const auto overrideDir = fs::absolute(path).parent_path();
+        Check(overrideDir.filename() == L"override" && overrideDir.parent_path().filename() == L"user-data");
+        patchPath = overrideDir.parent_path().parent_path() / L"data" / fs::u8path(name);
+    } else {
+        Check(length == 195);
+    }
     for (auto it = models.begin(); it != models.end(); ++it) {
         if (it->path != path || it->descriptor != s) continue;
         auto reader = Reader(it->file.get());
@@ -115,9 +130,8 @@ File Restore(FILE* descriptor, const fs::path& path) {
         }
         break;
     }
-    auto store = path.parent_path() / L".k1models";
     auto base = Read(store / (baseHash + ".base"), baseHash);
-    auto patch = Read(store / (patchHash + ".delta"), patchHash);
+    auto patch = Read(patchPath, patchHash);
     Check(patch.size() >= 8 && !memcmp(patch.data(), "KDP1", 4));
     auto number = [&](size_t at) { unsigned n; Check(at <= patch.size()-4); memcpy(&n, patch.data()+at,4); return n; };
     unsigned count = number(4); Check(count <= 32); // Empty native MDX files are valid.
@@ -159,7 +173,8 @@ File Restore(FILE* descriptor, const fs::path& path) {
 extern "C" FILE* k1_lazy_model_open(FILE* input, const char* path) {
     if (!input) return nullptr;
     char magic[5]; size_t got = fread(magic, 1, sizeof magic, input);
-    if (got != 5 || memcmp(magic, "KLM1\n", 5)) { rewind(input); return input; }
+    const bool directPatch = got == 5 && !memcmp(magic, "KLM2\n", 5);
+    if (!directPatch && (got != 5 || memcmp(magic, "KLM1\n", 5))) { rewind(input); return input; }
     File descriptor(input, &fclose);
     const auto started = GetTickCount64();
     try {
@@ -168,7 +183,7 @@ extern "C" FILE* k1_lazy_model_open(FILE* input, const char* path) {
         // MSDelta has additional internal scratch allocations. Streams live on disk
         // until their native resource owner closes them; never evict an active stream.
         std::lock_guard<std::mutex> lock(restoreMutex);
-        auto file = Restore(input, fs::u8path(path));
+        auto file = Restore(input, fs::u8path(path), directPatch);
         if (getenv("K1_LAZY_TIMING")) {
             auto name = fs::u8path(path).filename().u8string();
             fprintf(stderr,"K1_LAZY_MODEL_TIMING resource=%s elapsed_ms=%llu\n",
