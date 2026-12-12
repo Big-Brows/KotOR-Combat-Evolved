@@ -8790,6 +8790,16 @@ void DrawSaberSurfaceMarks(CAurScene* scene) {
         bool world=false;
         K1JkaSaberMarks::Polygon polygon;
         long long born=0;float color[3];
+        Mark() = default;
+        Mark(Mark&&) = default;
+        Mark& operator=(Mark&& other) {
+            owner = other.owner.m_pObject;
+            world = other.world;
+            polygon = std::move(other.polygon);
+            born = other.born;
+            std::copy_n(other.color, 3, color);
+            return *this;
+        }
     };
     struct Trail {SafePointer<CAurObject> surface;CAurRoom* room=nullptr;Vector point;unsigned long long weapon=OBJECT_INVALID;bool valid=false;long long soundNext=0;};
     static std::vector<Mark> marks;

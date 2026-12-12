@@ -201,8 +201,10 @@ void NpcCombatPolicyProbeTick() {
         playerHp=player->GetCurrentHitPoints(0);
         auto* actor=new CSWSCreature(OBJECT_INVALID,0);
         if(!actor->LoadFromTemplate(CResRef("k1n81c8e53eacf3"),0)){delete actor;finish(false,"story_witness");return;}
-        actor->m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE"),CExoString("c_gammorean"));
-        actor->m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE_MODULE"),CExoString("global"));
+        CExoString source("c_gammorean");
+        CExoString sourceModule("global");
+        actor->m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE"),source);
+        actor->m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE_MODULE"),sourceModule);
         for(int i=0;i<14;++i)actor->m_scripts[i]=""; // Suppress only this throwaway witness's scripts.
         Vector forward=normalize(player->m_orientation);Vector spawn=player->m_position+forward*2.f;
         auto* area=static_cast<CSWSArea*>(player->GetArea());
