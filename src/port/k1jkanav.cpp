@@ -169,7 +169,8 @@ struct Node { CVec3 position; };
 struct Edge { int a=0,b=0;float distance=0; };
 // Larger storage capacities adapt KotOR meshes; the imported graph search is
 // unchanged. Capacity exhaustion fails explicitly, never delegates to K12 AI.
-constexpr int MaxNodes=4096,MaxEdges=MaxNodes*8,MaxNeighbors=20;
+// Large campaign areas can exceed 4,096 walkmesh anchors.
+constexpr int MaxNodes=8192,MaxEdges=MaxNodes*8,MaxNeighbors=20;
 using Graph=ragl::graph_vs<Node,MaxNodes,Edge,MaxEdges,MaxNeighbors>;
 struct GraphUser:Graph::user {
     Graph& graph;World& world;

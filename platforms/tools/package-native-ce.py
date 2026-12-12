@@ -31,7 +31,7 @@ def verify_engine(path, platform, cpu):
 
 def assemble(review, data, output, target):
     verify_engine(review / "bin/k1", *TARGETS[target])
-    name = f"KotOR-CE-v1.1.0-{target}"
+    name = f"KotOR-CE-v1.1.1-{target}"
     archive = output / f"{name}.zip"
     sources = setup.rows(data / "sources.tsv")
     patches = setup.rows(data / "patches.tsv")

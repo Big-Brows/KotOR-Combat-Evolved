@@ -61,6 +61,6 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: KotOR-CE-v1.1.0-engine-review-${{ matrix.platform }}-${{ matrix.arch }}
+          name: KotOR-CE-v1.1.1-engine-review-${{ matrix.platform }}-${{ matrix.arch }}
           path: review/
           if-no-files-found: error

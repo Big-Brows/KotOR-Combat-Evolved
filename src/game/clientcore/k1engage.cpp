@@ -1198,6 +1198,22 @@ struct PreparedNavigation {
     Vector center;
 };
 std::unordered_map<unsigned long long,PreparedNavigation> npcNavigators;
+std::unordered_map<const CSWSArea*,std::vector<std::pair<float,float>>> failedStoryNavigation;
+
+bool StoryNavigationRejected(CSWSCreature* actor) {
+    if(!actor || !actor->m_pPathfindInfo) return false;
+    const auto* area=static_cast<const CSWSArea*>(actor->GetArea());
+    const float space=actor->m_pPathfindInfo->m_fPersonalSpace;
+    const float height=actor->m_pPathfindInfo->m_fHeight;
+    if(area) {
+        const auto ready=npcNavigators.find(area->m_objectId);
+        if(ready!=npcNavigators.end() && ready->second.area==area &&
+           ready->second.space>=space && ready->second.height>=height) return false;
+    }
+    const auto failed=failedStoryNavigation.find(area);
+    if(failed==failedStoryNavigation.end()) return false;
+    return std::find(failed->second.begin(),failed->second.end(),std::make_pair(space,height))!=failed->second.end();
+}
 unsigned long long navigationGeneration=0,navigationUnloads=0;
 struct CombatBolt {
     unsigned long long owner=OBJECT_INVALID,weapon=OBJECT_INVALID,area=OBJECT_INVALID;
@@ -2675,8 +2691,14 @@ void K1EngageBeforeBodyUnload(CSWCCreature* actor) {
         ReleaseAnimations(old);loadedBody=nullptr;playerPlayback={};
         nativeIdlePose.clear();nativeStaffGuardPose.clear();nativeDualGuardPose.clear();
         state.ClearInputs();state.attacking=false;state.chainSwings=0;++attackSerial;
-        currentBase=currentOverlay=nullptr;hadBlade=false;ClearClashEpisode(actor->GetServerCreature()->m_objectId);
-        sceneMeleeContacts.erase(std::remove_if(sceneMeleeContacts.begin(),sceneMeleeContacts.end(),[&](const MeleeContact& c){return c.attacker==actor->GetServerCreature()->m_objectId;}),sceneMeleeContacts.end());
+        currentBase=currentOverlay=nullptr;hadBlade=false;
+        // The server creature can be gone by the time the client unloads its body.
+        const auto outgoingId=rigBodyActor;
+        if(outgoingId!=OBJECT_INVALID) {
+            ClearClashEpisode(outgoingId);
+            sceneMeleeContacts.erase(std::remove_if(sceneMeleeContacts.begin(),sceneMeleeContacts.end(),
+                [outgoingId](const MeleeContact& contact){return contact.attacker==outgoingId;}),sceneMeleeContacts.end());
+        }
         fprintf(stderr,"K1_ARMOR_NATIVE_REPLACE outgoing_cancelled=1\n");
     }
 }
@@ -2720,6 +2742,7 @@ bool K1EngageEnemyAttack(CSWSCreature* enemy,unsigned long long target) {
     if ((SandboxSelkath(enemy) || EngagePartyMember(enemy)) &&
         playback!=npcPlayback.end() && playback->second.requested &&
         playback->second.nativeMelee) return true;
+    if(StoryNavigationRejected(enemy)) return false;
     if(NpcRangedEquipped(enemy)) return true;
     // Hold native physical markers during the initial client/model handoff too.
     // The direct port is currently bound to this explicitly supported body.
@@ -6349,7 +6372,12 @@ bool PrepareStoryNpcNavigation(CSWSCreature* actor) {
     if(cached!=npcNavigators.end()){world.clearanceSpace=std::max(space,cached->second.space);world.clearanceHeight=std::max(height,cached->second.height);}
     const bool sandboxMap=K1IsSandboxModule(g_pAppManager->m_pServerExoApp->GetModuleName());
     const Vector center=actor->m_position;
-    auto graph=BuildNavigation(world,sandboxMap?&center:nullptr);if(!graph)return false;
+    if(!sandboxMap && StoryNavigationRejected(actor)) return false;
+    auto graph=BuildNavigation(world,sandboxMap?&center:nullptr);
+    if(!graph) {
+        if(!sandboxMap) failedStoryNavigation[area].emplace_back(space,height);
+        return false;
+    }
     PreparedNavigation prepared;prepared.graph=graph;prepared.area=area;
     prepared.space=world.clearanceSpace;prepared.height=world.clearanceHeight;prepared.generation=++navigationGeneration;
     prepared.center=center;
@@ -8333,6 +8361,7 @@ void K1EngagePreloadNavigation(CSWCArea* clientArea) {
     auto* area=clientArea->GetServerArea();
     if(!area) return;
     npcNavigators.erase(area->m_objectId);
+    failedStoryNavigation.erase(area);
     // Large Sandbox maps can exceed the whole-area point limit. Their graph is
     // prepared at spawn using the actual position and NPC footprint.
     if (K1IsSandboxModule(g_pAppManager->m_pServerExoApp->GetModuleName()))
@@ -8349,7 +8378,11 @@ void K1EngagePreloadNavigation(CSWCArea* clientArea) {
     const auto started=std::chrono::steady_clock::now();
     JkaWorld world(anchor,area);
     auto graph=BuildNavigation(world);
-    if(!graph) {fprintf(stderr,"K1_JKA_NAV_PRELOAD_FAIL area=%llu reason=graph\n",area->m_objectId);return;}
+    if(!graph) {
+        failedStoryNavigation[area].emplace_back(anchor->m_pPathfindInfo->m_fPersonalSpace,anchor->m_pPathfindInfo->m_fHeight);
+        fprintf(stderr,"K1_JKA_NAV_PRELOAD_FAIL area=%llu reason=graph\n",area->m_objectId);
+        return;
+    }
     PreparedNavigation prepared;
     prepared.graph=graph;prepared.area=area;
     prepared.space=anchor->m_pPathfindInfo->m_fPersonalSpace;
@@ -8366,6 +8399,9 @@ void K1EngageUnloadNavigation(unsigned long long areaId) {
     contactBodyRoots.clear();contactCurrentRoots.clear();
     SandboxUnload(areaId);
     ClearDismemberArea(areaId);
+    // The outgoing server area may already be gone. Clear rejection records
+    // without dereferencing their keys, which were only used while areas lived.
+    failedStoryNavigation.clear();
     if(areaId==OBJECT_INVALID){
         navigationUnloads+=npcNavigators.size();npcNavigators.clear();
         fprintf(stderr,"K1_JKA_NAV_SHUTDOWN_CLEAN\n");return;
