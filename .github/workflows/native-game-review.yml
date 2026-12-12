@@ -28,7 +28,7 @@ jobs:
             sudo apt-get update
             sudo apt-get install -y clang lld llvm libc++-dev libc++abi-dev libsdl2-dev libfreetype-dev libgl-dev libglu1-mesa-dev zlib1g-dev ninja-build librsvg2-bin xdelta3
           else
-            brew install cmake ninja sdl2-compat freetype llvm librsvg xdelta
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install cmake ninja sdl2-compat freetype librsvg xdelta
           fi
       - name: Verify portable asset setup with synthetic data
         run: python3 platforms/tools/test-native-ce-setup.py
