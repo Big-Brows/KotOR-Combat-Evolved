@@ -101,6 +101,10 @@ CSWGuiInGameCharacter::CSWGuiInGameCharacter(CSWGuiManager* pGuiManager)
     InitControl(m_lblForceStat, CExoString("LBL_FORCE_STAT"), 1);
     InitControl(m_lblVitalityStat, CExoString("LBL_VITALITY_STAT"), 1);
     InitControl(m_lblDefense, CExoString("LBL_DEFENSE"), 1);
+#if KOTOR1 && defined(K2_UI_PC)
+    m_lblDefense.m_nToolTipStrRef = STRREF_K1_DEFENSE_DESCRIPTION;
+    m_lblDefenseStat.m_nToolTipStrRef = STRREF_K1_DEFENSE_DESCRIPTION;
+#endif
     InitControl(m_lblForce, CExoString("LBL_FORCE"), 1);
     InitControl(m_lblVitality, CExoString("LBL_VITALITY"), 1);
     InitControl(m_lblStr, CExoString("LBL_STR"), 1);

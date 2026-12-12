@@ -22,7 +22,9 @@ using Bytes = std::vector<unsigned char>;
 constexpr size_t InputLimit = 64 * 1024 * 1024;
 constexpr size_t ChunkLimit = 16 * 1024 * 1024;
 std::mutex restoreMutex;
-void Check(bool ok) { if (!ok) throw std::runtime_error("Invalid lazy model"); }
+void Check(bool ok, const char* reason = "invalid_descriptor_or_patch") {
+    if (!ok) throw std::runtime_error(reason);
+}
 bool Hex(const std::string& s) {
     return s.size() == 64 && s.find_first_not_of("0123456789abcdef") == std::string::npos;
 }
@@ -49,7 +51,8 @@ struct Hasher {
 void Local(const fs::path& path) {
     for (auto p = fs::absolute(path); !p.empty();) {
         DWORD a = GetFileAttributesW(p.c_str());
-        Check(a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_REPARSE_POINT));
+        Check(a != INVALID_FILE_ATTRIBUTES, "file_or_directory_missing");
+        Check(!(a & FILE_ATTRIBUTE_REPARSE_POINT), "reparse_point");
         auto parent = p.parent_path(); if (parent == p) break; p = parent;
     }
 }
@@ -58,7 +61,7 @@ Bytes Read(const fs::path& path, const std::string& hash) {
     std::ifstream f(path, std::ios::binary | std::ios::ate); Check(bool(f));
     auto n = f.tellg(); Check(n >= 0 && n <= InputLimit);
     Bytes b(static_cast<size_t>(n)); f.seekg(0); f.read((char*)b.data(), b.size()); Check(bool(f));
-    Hasher h; h.Add(b.data(), b.size()); Check(h.End() == hash); return b;
+    Hasher h; h.Add(b.data(), b.size()); Check(h.End() == hash, "input_hash_mismatch"); return b;
 }
 using File = std::unique_ptr<FILE, decltype(&fclose)>;
 struct CachedModel {
@@ -86,12 +89,12 @@ File Reader(FILE* source) {
 }
 File Temporary() {
     wchar_t folder[MAX_PATH], name[MAX_PATH];
-    DWORD n = GetTempPathW(MAX_PATH, folder); Check(n && n < MAX_PATH);
-    Check(GetTempFileNameW(folder, L"k1m", 0, name) != 0);
+    DWORD n = GetTempPathW(MAX_PATH, folder); Check(n && n < MAX_PATH, "temp_directory");
+    Check(GetTempFileNameW(folder, L"k1m", 0, name) != 0, "temp_filename");
     HANDLE h = CreateFileW(name, GENERIC_READ | GENERIC_WRITE,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
                            FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
-    if (h == INVALID_HANDLE_VALUE) { DeleteFileW(name); Check(false); }
+    if (h == INVALID_HANDLE_VALUE) { DeleteFileW(name); Check(false, "temp_open"); }
     int fd = _open_osfhandle((intptr_t)h, _O_BINARY | _O_RDWR);
     if (fd < 0) { CloseHandle(h); Check(false); }
     FILE* f = _fdopen(fd, "w+b");
@@ -144,7 +147,7 @@ File Restore(FILE* descriptor, const fs::path& path, bool directPatch) {
         // Inspect target size before asking MSDelta to allocate it.
         DELTA_HEADER_INFO header{}; Check(GetDeltaInfoB(delta, &header) != FALSE);
         Check(header.TargetSize <= ChunkLimit);
-        DELTA_OUTPUT out{}; Check(ApplyDeltaB(DELTA_FLAG_NONE, source, delta, &out) != FALSE);
+        DELTA_OUTPUT out{}; Check(ApplyDeltaB(DELTA_FLAG_NONE, source, delta, &out) != FALSE, "delta_apply");
         struct Free { void operator()(void* p) const { if(p) DeltaFree(p); } };
         std::unique_ptr<void,Free> owned(out.lpStart);
         Check(out.uSize == header.TargetSize && out.uSize <= ChunkLimit);
@@ -152,7 +155,7 @@ File Restore(FILE* descriptor, const fs::path& path, bool directPatch) {
         Check(fwrite(out.lpStart, 1, out.uSize, file.get()) == out.uSize);
         total += out.uSize; at += size;
     }
-    Check(at == patch.size() && hash.End() == targetHash);
+    Check(at == patch.size() && hash.End() == targetHash, "target_hash_or_size_mismatch");
     Check(fflush(file.get()) == 0 && _fseeki64(file.get(), 0, SEEK_SET) == 0);
     fprintf(stderr, "K1_LAZY_MODEL_PASS bytes=%zu chunks=%u\n", total, count);
     if (total <= CacheLimit) {
@@ -190,8 +193,11 @@ extern "C" FILE* k1_lazy_model_open(FILE* input, const char* path) {
                     name.c_str(),GetTickCount64()-started);
         }
         return file.release();
-    } catch (...) {
-        fprintf(stderr, "K1_LAZY_MODEL_FAIL validation_or_io\n");
+    } catch (const std::exception& error) {
+        const auto name = fs::u8path(path).filename().u8string();
+        fprintf(stderr, "K1_LAZY_MODEL_FAIL resource=%s reason=%s\n", name.c_str(),
+                dynamic_cast<const std::runtime_error*>(&error) && !dynamic_cast<const fs::filesystem_error*>(&error)
+                    ? error.what() : "io_or_allocation");
         return nullptr;
     }
 }

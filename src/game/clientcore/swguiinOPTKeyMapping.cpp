@@ -385,9 +385,9 @@ CSWGuiKeyMapButton* CSWGuiInGameOptKeyMappings::CreateOption(int nActionId, CSWG
     int nDisabled = 0;
     int nSortPos = -1;
 #if KOTOR1 && defined(K2_UI_PC)
-    if (nActionId == INPUTEVENT_SWITCH_STANCE) {
+    if (nActionId == INPUTEVENT_SWITCH_STANCE || nActionId == INPUTEVENT_WALK_MODIFY) {
         nReMappable = 1;
-        nSortPos = INPUTEVENT_SWITCH_STANCE;
+        nSortPos = nActionId;
     } else
 #endif
     {
@@ -443,6 +443,10 @@ CSWGuiKeyMapButton* CSWGuiInGameOptKeyMappings::CreateOption(int nActionId, CSWG
 
 CExoString CSWGuiKeyMapButton::GetActionId(int nActionId, int nEventClass)
 {
+#if KOTOR1 && defined(K2_UI_PC)
+    if (nActionId == INPUTEVENT_WALK_MODIFY)
+        return CExoString("Walk");
+#endif
     CExoString sResult;
     if (nEventClass == 0)
         sResult = CExoString("Action") + CExoString(nActionId);
@@ -456,13 +460,15 @@ CExoString CSWGuiKeyMapButton::GetActionId(int nActionId, int nEventClass)
 void CSWGuiKeyMapButton::SetDescription(const CExoString& sActionName)
 {
 #if KOTOR1 && defined(K2_UI_PC)
-    if (m_nActionId == INPUTEVENT_SWITCH_STANCE) {
+    if (m_nActionId == INPUTEVENT_SWITCH_STANCE || m_nActionId == INPUTEVENT_WALK_MODIFY) {
+        const bool walking = m_nActionId == INPUTEVENT_WALK_MODIFY;
         m_nPage = CSWGuiInGameOptKeyMappings::FILTER_GAME;
         m_nInputClassMask = IC_PC | IC_FREELOOK;
-        m_text.m_params.SetText(CExoString("Switch Stance"));
+        m_text.m_params.SetText(CExoString(walking ? "Walk" : "Switch Stance"));
         if (!m_bChanged) {
             const auto* event = static_cast<CExoInputEventDesc*>(g_pExoInput->GetEvent(m_nActionId, -1));
-            m_nDefaultKey = event ? event->m_nKeyCode : STANCE_BINDING_MIDDLE_MOUSE;
+            m_nDefaultKey = event ? event->m_nKeyCode :
+                (walking ? CExoInput::KEYBOARD_LEFTSHIFT : STANCE_BINDING_MIDDLE_MOUSE);
         }
         const int key = m_bChanged ? m_nKeyCode : m_nDefaultKey;
         CExoString label;
@@ -652,7 +658,9 @@ void CSWGuiKeyMapButton::ResetToDefault()
 
     int nDefaultKey;
 #if KOTOR1 && defined(K2_UI_PC)
-    if (m_nActionId == INPUTEVENT_SWITCH_STANCE)
+    if (m_nActionId == INPUTEVENT_WALK_MODIFY)
+        nDefaultKey = CExoInput::KEYBOARD_LEFTSHIFT;
+    else if (m_nActionId == INPUTEVENT_SWITCH_STANCE)
         nDefaultKey = STANCE_BINDING_MIDDLE_MOUSE;
     else
 #endif
@@ -677,8 +685,13 @@ void CSWGuiKeyMapButton::PostChangeToEvent()
     if (pEvent != 0) {
         if (pEvent->Is2Button() != 0 && m_nEventClass >= 2)
             static_cast<CExoInputeventDesc2ButtonAxis*>(pEvent)->m_nKeyCode2 = m_nKeyCode;
-        else
+        else {
             pEvent->m_nKeyCode = m_nKeyCode;
+#if KOTOR1 && defined(K2_UI_PC)
+            if (m_nActionId == INPUTEVENT_WALK_MODIFY)
+                pEvent->m_nState = 0;
+#endif
+        }
     }
 
     CExoIni ini;

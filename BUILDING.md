@@ -6,6 +6,20 @@ Building is currently tested primarily on Ubuntu 24.04, Windows 11 (VS2022), and
 
 Every build is a CMake preset in `CMakePresets.json`, `cmake --list-presets` shows the ones your host can build:
 
+## KotOR: CE native development on Linux and macOS
+
+This is the initial native development path. Use the existing K12 Linux or macOS prerequisites below. Build from the repository root on the target OS:
+
+```sh
+cmake --preset k1-host-pc -DK2P_GAME_DATA_DIR="/path/to/owned-kotor-data"
+cmake --build --preset k1-host-pc
+bash developer.sh "/path/to/owned-kotor-data" "/path/to/expanded-ce-test-profile"
+```
+
+Point the first argument at the folder containing `chitin.key`, `dialog.tlk` and `streamwaves`. On macOS that folder can be inside the installed KotOR app bundle. On Linux it can come from a Steam or GOG install. The second argument needs the generated CE `override`, `modules` and `jka-marks` assets in a separate writable profile. Start with an asset-only copy to keep saves and Windows configuration out of the test. CE's Windows compact profiles contain model descriptors that require the Windows patch decoder. Use fully expanded MDL and MDX files for the native prototype.
+
+Native validation starts with reaching the main menu, creating a save under the test profile, then checking Story melee and blasters, Sandbox loading and assets, controller input, audio and movies. The script requires generated CE assets. Native asset preparation, Steam Deck testing, and end-user release packaging are pending.
+
 For this checkout's already configured Windows K1 PC build, run
 `platforms\tools\build-k1.cmd`. It locates installed Visual Studio C++ tools,
 initializes the x64 environment and builds the `k1-host-pc` preset. It does not
@@ -26,8 +40,8 @@ preset/profile remain separate.
 | `<game>-cross-ios-<ui>`, `<game>-cross-ios-sim-<ui>` | the iOS app (macOS only) | `platforms/out/<preset>/ios/` |
 | `<game>-cross-android-touch`, `<game>-cross-android-xbox` | the Android APK (any host) | `platforms/out/<preset>/<game>-android-<ui>.apk` |
 
-- `<game>` is `k2` or `k1`. 
-- `<ui>` is `pc` (keyboard and mouse), `touch` (the Android touch UI, which needs the Android data) or `xbox` (the console UI, for a controller). 
+- `<game>` is `k2` or `k1`.
+- `<ui>` is `pc` (keyboard and mouse), `touch` (the Android touch UI, which needs the Android data) or `xbox` (the console UI, for a controller).
 
 ### Original Assets
 

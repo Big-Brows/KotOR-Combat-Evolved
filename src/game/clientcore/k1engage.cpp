@@ -94,6 +94,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include "k1sandboxpadscroll.h"
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -186,7 +187,15 @@ unsigned long long previousBladeWeapon=OBJECT_INVALID;
 unsigned long long poseRevision=0,contactRevision=0;
 int resumeFrames = 0;
 bool keyW=false,keyS=false,keyA=false,keyD=false,keyShift=false;
-bool EngageWalkRequested() { return k1qol_toggle_walk() ? K1ToggleWalkActive() : keyShift; }
+bool EngageWalkRequested() { return K1ControllerWalk() || K1ModernWalkHeld(); }
+float padForward=0.f,padRight=0.f;
+bool padAttackHeld=false;
+float EngageForward() { return std::max(-1.f,std::min(1.f,float(int(keyW)-int(keyS))+padForward)); }
+float EngageRight() { return std::max(-1.f,std::min(1.f,float(int(keyD)-int(keyA))+padRight)); }
+int padGuardSector=-1;
+bool padAim=false;
+unsigned long long padLockTarget=OBJECT_INVALID;
+Vector padLockChest;
 int requestedDirection=0;
 bool requestedBackLeft=false;
 bool swingBackLeft=false;
@@ -379,6 +388,17 @@ float NativeMoveSpeed(CSWSCreature* actor,bool walk) {
     // Native rates are millimetres/second; client/physics positions are metres.
     if(std::getenv("K1_ENGAGE_SANDBOX") && actor && actor==ServerActor())ReconcileSandboxMovement(actor);
     return actor?(walk?actor->GetWalkRate():actor->GetRunRate())*.001f:0.f;
+}
+static float EngagedPlayerMoveSpeed(CSWSCreature* actor,bool walk) {
+    const float nativeSpeed=NativeMoveSpeed(actor,walk);
+    // Older Story protagonists can carry the soldier's 1.7 m/s base walk.
+    // Use CE's established 3.2 m/s combat walk while retaining native modifiers.
+    constexpr float storyWalk=1.7f,combatWalk=3.2f;
+    if(walk && actor && actor->m_pStats->m_bIsPC && std::getenv("K1_ENGAGE_STORY") &&
+       !(actor->m_activityFlags & 1) &&
+       std::fabs(actor->m_pStats->m_fWalkRate-storyWalk)<.001f)
+        return nativeSpeed*combatWalk/storyWalk;
+    return nativeSpeed;
 }
 CSWSCreature* ServerActor();
 bool NativeSandboxActor(CSWSCreature* actor);
@@ -649,6 +669,14 @@ bool CompanionCombatActive(CSWSCreature* actor) {
     // Native tutorial actions control Trask until real-time combat starts.
     return !IsTrask(actor) || K1EngageEngaged();
 }
+bool EngageLineClear(CSWSCreature* actor,CSWSCreature* target) {
+    if(!actor || !target || !actor->GetArea() || actor->GetArea()!=target->GetArea()) return false;
+    auto* area=static_cast<CSWSArea*>(actor->GetArea());
+    Vector hit;unsigned long long blocker=OBJECT_INVALID;
+    const Vector eye(0,0,1.5f);
+    return area->ClearLineOfSight(actor->m_position+eye,target->m_position+eye,&hit,&blocker,
+                                  actor->m_objectId,target->m_objectId,1,0)!=0;
+}
 CSWSCreature* SandboxTarget(CSWSCreature* actor,CSWSCreature* player) {
     if(!actor || !player || !SandboxActorActive(actor))return nullptr;
     if(!sandboxActors.count(actor->m_objectId) && !EngagePartyMember(actor) && !CombatDown(player))
@@ -659,7 +687,10 @@ CSWSCreature* SandboxTarget(CSWSCreature* actor,CSWSCreature* player) {
         auto* other=g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(area->m_aObjectsByX.m_pArray[i]);
         if(!other || other==actor || CombatDown(other) || actor->GetReputation(other->m_objectId,0)>10)continue;
         const float d=magnitude(actor->m_position-other->m_position);
-        if(d<distance){best=other;distance=d;}
+        if(d<distance && (!EngagePartyMember(actor) ||
+            (actor->HasTargetBeenDetected(other->m_objectId,1) && EngageLineClear(actor,other)))) {
+            best=other;distance=d;
+        }
     }
     return best;
 }
@@ -1614,11 +1645,11 @@ void EngageWeaponSound(CSWSCreature* actor,CSWSCreature* target,const char* kind
 bool StaffPrototype() { return std::getenv("K1_ENGAGE_STAFF_PROTOTYPE")!=nullptr; }
 bool DualPrototype() { return std::getenv("K1_ENGAGE_DUAL_PROTOTYPE")!=nullptr; }
 void QueueAttackDirection() {
-    int forward=int(keyW)-int(keyS),right=int(keyD)-int(keyA);
-    requestedDirection=K1EngageState::AttackDirection(float(-forward),float(right));
+    const float forward=EngageForward(),right=EngageRight();
+    requestedDirection=K1EngageState::AttackDirection(-forward,right);
     requestedBackLeft=forward<0 && right<0;
     state.attackRequested=true;
-    fprintf(stderr,"K1_ENGAGE direction forward=%d side=%d clip=%s\n",
+    fprintf(stderr,"K1_ENGAGE direction forward=%g side=%g clip=%s\n",
         forward,right,attacks[requestedDirection]);
 }
 
@@ -1946,7 +1977,7 @@ bool Spotted(bool trace=false) {
         // to the player, and keep native alignment/target policy independent.
         auto sandbox=sandboxActors.find(npc->m_objectId);
         auto* opponent=sandboxSession && !sandboxTargetPlayer && sandbox!=sandboxActors.end() && !sandbox->second.friendly?SandboxTarget(npc,actor):nullptr;
-        if(!opponent && npc->GetReputation(actor->m_objectId,0)>10)continue;
+        if(!opponent && (npc->GetReputation(actor->m_objectId,0)>10 || !EngageLineClear(npc,actor)))continue;
         auto report=[&](const char* why) {
             if(state.mode!=K1EngageState::Mode::Exploration && std::find(encounter.begin(),encounter.end(),npc->m_objectId)==encounter.end())
                 encounter.push_back(npc->m_objectId);
@@ -2056,6 +2087,16 @@ bool RebindRigFollowCamera(CSWCCreature* actor,CSWCModule* module,CAurCamera* ca
     fprintf(stderr,"K1_RIG_CAMERA_REBOUND recreated=%d target_live=%d\n",behavior?0:1,follow->m_pTargetObject.m_pObject!=nullptr);
     return true;
 }
+std::unordered_set<std::string> unavailableEngageRigs;
+bool CanLoadEngageRig(const CResRef& resource) {
+    if(unavailableEngageRigs.count(resource.GetResRefStr())) return false;
+    CSWCAnimBase probe;
+    if(g_pExoResMan->Exists(resource,RESTYPE_MDL,static_cast<unsigned int*>(nullptr)) &&
+       g_pExoResMan->Exists(resource,RESTYPE_MDX,static_cast<unsigned int*>(nullptr)) &&
+       probe.LoadModel(resource,CSWCAnimBase::ANIM_MODEL_BODY)) return true;
+    unavailableEngageRigs.emplace(resource.GetResRefStr());
+    return false;
+}
 bool RebuildOwnedRig(CSWCCreature* actor,bool engage) {
     if(!actor || !actor->m_pCreatureAppearance) return false;
     Gob* old=actor->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1);
@@ -2063,9 +2104,9 @@ bool RebuildOwnedRig(CSWCCreature* actor,bool engage) {
     if(engage) {
         if(!old || !old->m_pModel || (!IsSourceBody(old) && !WearableRig(old->m_pModel->m_szName) && _stricmp(old->m_pModel->m_szName,"pmbbl"))) return false;
         if(old->m_pAddInModel && old!=loadedBody) return false;
-        if(!g_pExoResMan->Exists(CResRef(PlayerRigResource()),RESTYPE_MDL,static_cast<unsigned int*>(nullptr)) ||
-           !g_pExoResMan->Exists(CResRef(PlayerRigResource()),RESTYPE_MDX,static_cast<unsigned int*>(nullptr))) {
-            fprintf(stderr,"K1_ENGAGE_RIG_UNAVAILABLE missing_local_candidate\n");return false;
+        if(!CanLoadEngageRig(CResRef(PlayerRigResource()))) {
+            fprintf(stderr,"K1_ENGAGE_RIG_UNAVAILABLE resource=%s\n",PlayerRigResource());
+            return false;
         }
     }
     auto* cameraModule=g_pAppManager->m_pClientExoApp->GetModule();
@@ -2122,8 +2163,10 @@ void Plan(bool retainPose = false) {
     playerRanged.engaged=false;
     playerRanged.shoulderView=false;
     if(K1EngageEngaged()) nativeEdgeAwaitInterior=true;
-    unsigned long long previous=rigBodyRequested?rigBodyActor:actorId;
-    CGameObject* old = previous != OBJECT_INVALID ? g_pAppManager->m_pClientExoApp->GetGameObject(previous) : nullptr;
+    auto* app=g_pAppManager->m_pClientExoApp;
+    // The rig records its server ID, while GetGameObject expects a client ID.
+    const auto previous=rigBodyRequested?app->ServerToClientObjectId(rigBodyActor):actorId;
+    CGameObject* old = previous != OBJECT_INVALID ? app->GetGameObject(previous) : nullptr;
     CSWCCreature* actor = old ? old->AsSWCCreature() : Actor();
     Gob* body = actor ? actor->GetModel(CSWCAnimBase::ANIM_MODEL_BODY, 1) : nullptr;
     retainedPlanningPose = retainPose && body && body == loadedBody && currentBase &&
@@ -2596,6 +2639,7 @@ bool K1EngageCloseSandboxMenu() {
     if(!sandboxMenuOpen)return false;
     SandboxToggle();return true;
 }
+void K1EngageRequestSandboxMenu() { sandboxTogglePending=true; }
 bool K1EngageEnabled() {
     static bool enabled = [] { const char* value = std::getenv("K1_ENGAGE_PROTOTYPE"); return value && strcmp(value, "1") == 0; }();
     return enabled;
@@ -2667,6 +2711,7 @@ bool K1EngageEnemyAttack(CSWSCreature* enemy,unsigned long long target) {
         enemy->GetReputation(target,0)>10) return false;
     if(!K1EngageOwnsPlayer(target) && !sandboxActors.count(enemy->m_objectId) &&
        !EngagePartyMember(enemy)) return false;
+    if(EngagePartyMember(enemy) && !EngageLineClear(enemy,victim)) return false;
     if(K1EngageOwnsEnemy(enemy->m_objectId)) return true;
     const auto playback=npcPlayback.find(enemy->m_objectId);
     if ((SandboxSelkath(enemy) || EngagePartyMember(enemy)) &&
@@ -2681,10 +2726,12 @@ bool K1EngageEnemyAttack(CSWSCreature* enemy,unsigned long long target) {
     if(NativeConfiguredNpc(enemy)) {
         auto* client=enemy->GetClientCreature();
         auto* body=client?client->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1):nullptr;
-        return body && body->m_pModel && !body->m_pAddInModel && NativeNpcMeleeEquipped(enemy) &&
-            NpcRigResource(body->m_pModel->m_szName,enemy)!=nullptr;
+        const char* rig=body && body->m_pModel && !body->m_pAddInModel && NativeNpcMeleeEquipped(enemy)
+            ? NpcRigResource(body->m_pModel->m_szName,enemy) : nullptr;
+        return rig && !unavailableEngageRigs.count(rig);
     }
-    return NpcRigResource(resource.CStr(),enemy)!=nullptr;
+    const char* rig=NpcRigResource(resource.CStr(),enemy);
+    return rig && !unavailableEngageRigs.count(rig);
 }
 bool K1EngageEnemyMovementOwned(unsigned long long id) {
     if(K1EngageOwnsEnemy(id)) return true;
@@ -2951,6 +2998,10 @@ void K1EngageDetected(bool automatic) {
     if (gui && (gui->m_nGlobalDialogState || gui->m_dialogInputActive ||
                 gui->m_bHoldFadeInForDialog || gui->IsGlobalFadeObscuring())) return;
     if(automatic && sandboxSession && !sandboxAi)return;
+    if(RigModeEnabled() && !unavailableEngageRigs.empty()) {
+        auto* actor=Actor();
+        if(actor && !RangedWeapon(actor) && unavailableEngageRigs.count(PlayerRigResource())) return;
+    }
     if (K1EngageEnabled() && state.DetectCombat()) {encounter.clear();fprintf(stderr,"K1_ENGAGE mode=planning reason=enemy\n");}
 }
 void K1EngageSuspend() { if (K1EngageEngaged() || retainedPlanningPose) Plan(); }
@@ -2976,6 +3027,7 @@ float K1EngageCameraDelta(float delta) {
     if (!K1EngagePlanning()) return delta;
     return float(g_pAppManager->m_pClientExoApp->GetPauseTimer()->GetSnapshotTimeDifference()) / 1000000.f;
 }
+static void EndEngagement(bool nativeScene);
 bool K1EngageEnter() {
     if (!K1EngageEnabled()) return false;
     // R/default action and the HUD can request Engage again. An active mode is
@@ -2995,7 +3047,12 @@ bool K1EngageEnter() {
     // Capture the normal appearance before the Engage-only rig changes its pose.
     nativeCameraHeadHeight=actor->GetHeadHeightOffset();
     nativeCameraFollowHeight=nativeCameraHeadHeight+actor->GetCameraOffset();
-    if(!ranged && !nativeActionBody && RigModeEnabled() && !RebuildOwnedRig(actor,true)) return false;
+    if(!ranged && !nativeActionBody && RigModeEnabled() && !RebuildOwnedRig(actor,true)) {
+        EndEngagement(false);
+        g_pAppManager->m_pClientExoApp->SetPausedByCombat(0,0,0);
+        fprintf(stderr,"K1_ENGAGE_NATIVE_FALLBACK reason=rig_unavailable\n");
+        return false;
+    }
     Gob* body = actor->GetModel(CSWCAnimBase::ANIM_MODEL_BODY, 1);
     if (!body || (!ranged && !nativeActionBody && !LoadAnimations(body))) {
         if(rigBodyRequested) RebuildOwnedRig(actor,false);
@@ -3172,15 +3229,60 @@ void K1EngageUpdate(float) {
     if (actor && CombatDown(actor->GetServerCreature()) &&
         (K1EngageEngaged() || K1EngagePlanning()))
         EndEngagement(false);
-    const bool changedLeader = actor && oldActor && actor != oldActor && K1EngageEngaged() &&
+    const bool wasEngaged=K1EngageEngaged();
+    const bool changedLeader = actor && oldActor && actor != oldActor && (wasEngaged || K1EngagePlanning()) &&
         (EngagePartyMember(actor->GetServerCreature()) ||
          EngagePartyMember(oldActor->GetServerCreature()));
-    if (changedLeader) Plan();
+    const auto resetHandoffAnimation=[](CSWCCreature* member,bool nativeUtility) {
+        auto* creature=member->GetServerCreature();
+        if(!creature || CombatDown(creature) || NativeStatusAnimation(creature) || nativeUtility) return;
+        // Neither owner should inherit a looping gait or an unfinished combat
+        // animation from the other owner.
+        member->RemoveAllFireForgetAnimations();
+        member->AbortFireForgetAnimation(1);
+        member->SetSWAnimationSpeed(0.f,0.f);
+        member->m_animationSpeed=1.f;
+        creature->SetAnimation(SERVER_ANIMATION_READY);
+        const int ready=member->SetAnimation(SERVER_ANIMATION_READY,0,0);
+        if(std::getenv("K1_CONTROLLER_TEST"))
+            fprintf(stderr,"K1_CONTROLLER handoff_animation actor=%llu ready=%d pending=%u\n",
+                creature->m_objectId,ready,unsigned(member->m_nFireForgetCount));
+    };
+    bool incomingUtility=false;
+    if(changedLeader) {
+        // Once ownership is released, the native utility detector can mistake
+        // its leftover attack animation for a native spell or item animation.
+        const bool outgoingUtility=nativeActionBody && NativeUtilityQueued(oldActor->GetServerCreature());
+        const auto incoming=npcPlayback.find(actor->GetServerCreature()->m_objectId);
+        incomingUtility=(incoming==npcPlayback.end() || !incoming->second.requested) &&
+            NativeUtilityQueued(actor->GetServerCreature());
+        Plan();
+        K1EngageReleaseHeldInput();
+        nativeActionBody=incomingUtility;
+        resetHandoffAnimation(oldActor,outgoingUtility);
+        actorId=actor->m_objectId;
+    }
     // Release the old player rig before granting it to AI, and release the
     // new player's NPC rig before entering player combat.
     UpdateStorySpirit(ServerActor());
     UpdateNpcPlayback();
-    if (changedLeader && !IsGamePaused()) K1EngageEnter();
+    if(changedLeader) {
+        auto* incoming=actor->GetServerCreature();
+        if(!incomingUtility && !NativeStatusAnimation(incoming)) {
+            for(int action : {AIACTION_COMBAT,AIACTION_PHYSICAL_ATTACKS,
+                             AIACTION_CHECK_MOVE_TO_OBJECT,AIACTION_CHECK_MOVE_TO_OBJECT_RADIUS,
+                             AIACTION_PARTY_FOLLOW_LEADER}) {
+                if(auto* queued=incoming->GetAction(action)) incoming->ClearAction(queued,1);
+            }
+            if(incoming->m_pCombatRound && !incoming->m_pCombatRound->m_bSpellCastRound)
+                incoming->m_pCombatRound->EndCombatRound(0);
+        }
+        resetHandoffAnimation(actor,incomingUtility);
+        if(wasEngaged && !IsGamePaused()) K1EngageEnter();
+        if(std::getenv("K1_CONTROLLER_TEST"))
+            fprintf(stderr,"K1_CONTROLLER handoff from=%llu to=%llu planning=%d\n",
+                oldActor->m_objectId,actor->m_objectId,K1EngagePlanning());
+    }
     // Check the completed attack/movement state even on early native-ownership returns.
     struct PoiseUpdate {~PoiseUpdate(){UpdateMeleePoise();}} poiseUpdate;
     UpdateDismemberCorpses();
@@ -3419,7 +3521,8 @@ void K1EngageUpdate(float) {
     }
     if (!body || !LoadAnimations(body)) { Plan();return; }
     const auto attackNow=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime();
-    if(!ParryAttackReady(actor->GetServerCreature()->m_objectId,attackNow)) {
+    const bool attackReady=ParryAttackReady(actor->GetServerCreature()->m_objectId,attackNow);
+    if(!attackReady) {
         state.attacking=state.attackRequested=state.holdChain=false;state.chainSwings=0;hadBlade=false;
     }
     g_bMouseCameraRotateToggle = 1;
@@ -3431,9 +3534,9 @@ void K1EngageUpdate(float) {
     }
     if (state.attacking) {
         if (!currentOverlay || !body->GetAnimation(const_cast<char*>(currentOverlay), &attackTime, &length) || attackTime >= length) {
-            if (state.attackRequested && state.chainSwings < PlayerChainLimit() && !nativeQueued) {
-                // A click accepted on the last pose still counts if the clip
-                // expires before the input is consumed on the next update.
+            if ((state.attackRequested || (padAttackHeld && attackReady && !victory)) &&
+                state.chainSwings < PlayerChainLimit() && !nativeQueued) {
+                // Accept the queued swing even if the clip has already expired.
                 attackTime = std::max(attackTime, chainHandoff);
             } else {
                 // The pose switch below removes the outgoing overlay.
@@ -3457,7 +3560,7 @@ void K1EngageUpdate(float) {
     }
     // Guard can take over once the damaging slice ends; recovery need not
     // play to the end. Native queued powers/items retain their ownership.
-    if(state.attacking && state.rightHeld && !nativeQueued && !victory && attackTime>=PlayerHitEnd(swingDirection) &&
+    if(state.attacking && state.rightHeld && !padAttackHeld && !nativeQueued && !victory && attackTime>=PlayerHitEnd(swingDirection) &&
        (!hadBlade||previousBladeTime>=PlayerHitEnd(swingDirection))) {
         state.attacking=state.attackRequested=state.holdChain=false;
         state.chainSwings=0;hadBlade=false;
@@ -3467,8 +3570,8 @@ void K1EngageUpdate(float) {
     // Give the outgoing cut its damage window and a short follow-through.
     const bool chain = state.attacking && state.chainSwings<PlayerChainLimit() &&
         attackTime>=chainHandoff &&
-        (state.attackRequested || state.holdChain);
-    if (chain || (!state.attacking && state.attackRequested)) {
+        (state.attackRequested || state.holdChain || (padAttackHeld && attackReady && !nativeQueued && !victory));
+    if (chain || (!state.attacking && (state.attackRequested || (padAttackHeld && attackReady)))) {
         if(!state.attackRequested) QueueAttackDirection();
         if(chain && std::getenv("K1_ENGAGE_CONTROL_TEST"))
             fprintf(stderr,"K1_ENGAGE_CHAIN outgoing=%d incoming=%d time=%g\n",
@@ -3489,17 +3592,18 @@ void K1EngageUpdate(float) {
         meleePoise[actor->GetServerCreature()->m_objectId].BeginSwing(attackSerial,attackNow);
         fprintf(stderr,"K1_ENGAGE attack=%s\n",currentAttack);
     }
-    bool moving=keyW!=keyS || keyA!=keyD || movement.x*movement.x+movement.y*movement.y>.04f;
+    const bool backward=EngageForward()<0.f;
+    bool moving=EngageForward()!=0.f || EngageRight()!=0.f || movement.x*movement.x+movement.y*movement.y>.04f;
     bool walk=EngageWalkRequested()||state.ForceWalk();
     const char* base=state.Guarding() ? "j_guard" : "j_idle";
     if(moving) {
-        if(keyW!=keyS) base=keyS ? (walk?"j_backwalk":"j_backrun") : (walk?"j_walk":"j_run");
+        if(backward) base=walk?"j_backwalk":"j_backrun";
         else base=walk?"j_walk":"j_run";
     }
     const auto& poise=meleePoise[actor->GetServerCreature()->m_objectId];
     const int block=state.attacking?-1:ActiveBlockReaction(actor->GetServerCreature()->m_objectId,attackNow);
     const bool blockRestart=block>=0 && playerPlayback.blockSerial!=poise.blockSerial;
-    const char* purpleGuardWalk=PurpleGuardWalkClip(state.Guarding(),state.attacking,block>=0,moving,keyS && !keyW);
+    const char* purpleGuardWalk=PurpleGuardWalkClip(state.Guarding(),state.attacking,block>=0,moving,backward);
     if(purpleGuardWalk)base=purpleGuardWalk;
     const char* overlay=state.attacking ? PlayerAttackClip(moving)
         : (block>=0?blockUpper[block]:(state.Guarding() && moving && !purpleGuardWalk ? "y_guard" : nullptr));
@@ -3553,7 +3657,7 @@ void K1EngageCycleStance() {
         }
         return;
     }
-    if(!K1EngageEnabled() || !std::getenv("K1_ENGAGE_SANDBOX") || sandboxMenuOpen ||
+    if(!K1EngageEnabled() || (!std::getenv("K1_ENGAGE_SANDBOX") && !std::getenv("K1_ENGAGE_STORY")) || sandboxMenuOpen ||
        StaffMode() || DualMode() || !Supported(Actor()))return;
     const bool hasBlue=g_pExoResMan->Exists(CResRef("k1jablue"),RESTYPE_MDL,static_cast<unsigned int*>(nullptr)) &&
         g_pExoResMan->Exists(CResRef("k1jablue"),RESTYPE_MDX,static_cast<unsigned int*>(nullptr));
@@ -3578,13 +3682,15 @@ void K1EngageCycleStance() {
 }
 void K1EngageKey(int code,bool down) {
     if(!K1EngageEnabled()) return;
-    if(code==39 && down){sandboxTogglePending=true;return;}
+    if(code==39 && down){K1EngageRequestSandboxMenu();return;}
     if(sandboxMenuOpen && down)return;
     switch(code) {case 26:keyW=down;break;case 22:keyS=down;break;case 4:keyA=down;break;
         case 7:keyD=down;break;case 225:keyShift=down;break;}
 }
 void K1EngageReleaseHeldInput() {
     keyW=keyS=keyA=keyD=keyShift=false;movement.Clear();
+    padForward=padRight=0.f;padAim=false;padGuardSector=-1;padLockTarget=OBJECT_INVALID;
+    padAttackHeld=false;
     state.rightHeld=state.leftHeld=state.holdChain=state.attackRequested=false;
     dualGuardAfterNative=false;contactGuardClock={};
     CancelRangedShot();
@@ -3599,6 +3705,77 @@ bool K1EngageLook(int dx,int dy) {
     aimYaw-=dx*sensitivity;
     aimPitch=std::max(-1.22f,std::min(1.22f,aimPitch-dy*sensitivity));
     return true;
+}
+void K1EngageControllerGuard(bool held) {
+    if(playerRanged.engaged) {
+        playerRanged.shoulderView=held;
+        return;
+    }
+    K1EngageMouse(false,held);
+}
+bool K1EngageControllerAttack(bool held) {
+    padAttackHeld=held;
+    return K1EngageMouse(true,held);
+}
+void K1EngageControllerAxes(float forward,float right,float lookX,float lookY,
+                           float seconds,bool lock,unsigned long long target) {
+    if(lock && !padAim) padGuardSector=0;
+    const auto previousTarget=padLockTarget;
+    padForward=forward;padRight=right;padAim=lock;padLockTarget=OBJECT_INVALID;
+    if(!K1EngageActive()) {padForward=padRight=0.f;padGuardSector=-1;return;}
+    if(lock) {
+        if(std::hypot(lookX,lookY)>.35f) {
+            const int previousSector=padGuardSector;
+            padGuardSector=lookY<=0.f ? (lookX>=0.f?0:3) : (lookX>=0.f?1:2);
+            if(previousSector!=padGuardSector && std::getenv("K1_CONTROLLER_TEST"))
+                fprintf(stderr,"K1_CONTROLLER guard_sector=%d\n",padGuardSector);
+        }
+        auto* app=g_pAppManager->m_pClientExoApp;
+        auto* object=app->GetCreatureByGameObjectID(target);
+        auto* enemy=object?object->GetServerCreature():nullptr;
+        auto* player=ServerActor();
+        auto* viewer=Actor();
+        if(enemy && player && viewer && !CombatDown(enemy) && enemy->GetArea()==player->GetArea() &&
+           enemy->GetReputation(player->m_objectId,0)<=10) {
+            // Use client positions and a stable chest height, independent of the
+            // target's hit reactions and the timing of server position updates.
+            const Vector offset=object->m_position-viewer->m_position;
+            const float distance=std::hypot(offset.x,offset.y);
+            const auto* module=app->GetModule();
+            auto* behavior=module && module->m_pCamera?module->m_pCamera->GetBehavior(-1):nullptr;
+            float pivotHeight=nativeCameraHeadHeight+.12f;
+            if(!playerRanged.engaged || !playerRanged.shoulderView) {
+                if(behavior && behavior->GetType()==BEHAVIOR_CAMERA_COMBAT)
+                    pivotHeight=nativeCameraHeadHeight+
+                        static_cast<CSWBehaviorCameraCombat*>(behavior)->m_fHeight+engageCameraHeightTrim;
+                else if(behavior && behavior->GetType()==BEHAVIOR_CAMERA_ON_A_STICK)
+                    pivotHeight=nativeCameraFollowHeight+
+                        static_cast<CSWCameraOnAStick*>(behavior)->m_fHeight+engageCameraHeightTrim;
+            }
+            const float chest=offset.z+.74f*object->GetHeadHeightOffset();
+            padLockChest=viewer->m_position+Vector(offset.x,offset.y,chest);
+            const float targetPitch=std::max(-.40f,std::min(.20f,
+                std::atan2(chest-pivotHeight,std::max(distance,1.f))));
+            // A time-based filter keeps the motion consistent across frame rates;
+            // the shortest arc also prevents a spin across the yaw wrap.
+            const float blend=-std::expm1(-11.f*seconds);
+            const float turn=distance>.35f
+                ?std::remainder(std::atan2(offset.y,offset.x)-aimYaw,6.283185307f):0.f;
+            aimYaw=std::remainder(aimYaw+turn*blend,6.283185307f);
+            aimPitch+=(targetPitch-aimPitch)*blend;
+            padLockTarget=enemy->m_objectId;
+            if(std::getenv("K1_CONTROLLER_TEST")) {
+                if(previousTarget!=padLockTarget)
+                    fprintf(stderr,"K1_CONTROLLER lock=%llu yaw=%g\n",padLockTarget,aimYaw);
+                fprintf(stderr,"K1_CONTROLLER lock_camera yaw=%g pitch=%g yaw_error=%g pitch_target=%g blend=%g\n",
+                    aimYaw,aimPitch,turn,targetPitch,blend);
+            }
+        }
+    } else {
+        padGuardSector=-1;
+        aimYaw=std::remainder(aimYaw-lookX*seconds*2.6f,6.283185307f);
+        aimPitch=std::max(-1.22f,std::min(1.22f,aimPitch-lookY*seconds*1.8f));
+    }
 }
 bool K1EngageControl(CSWPlayerControl* control,float dt) {
     if(!K1EngageEnabled() || state.mode==K1EngageState::Mode::Exploration) return false;
@@ -3615,8 +3792,9 @@ bool K1EngageControl(CSWPlayerControl* control,float dt) {
     actor->GetServerCreature()->SetOrientation(facing);
     bool walk=EngageWalkRequested()||state.ForceWalk();control->SetPlayerWalking(walk);
     float dx,dy;
-    const float forward=float(int(keyW)-int(keyS)),right=float(int(keyD)-int(keyA));
-    const float cap=NativeMoveSpeed(actor->GetServerCreature(),walk)*(forward<0.f?BackpedalSpeedScale(walk):1.f);
+    const float forward=EngageForward(),right=EngageRight();
+    const float baseSpeed=EngagedPlayerMoveSpeed(actor->GetServerCreature(),walk);
+    const float cap=baseSpeed*(forward<0.f?BackpedalSpeedScale(walk):1.f);
     movement.Step(forward,right,aimYaw,cap,dt,dx,dy);
     if(forward && std::getenv("K1_ENGAGE_BACKPEDAL_TEST"))
         fprintf(stderr,"K1_BACKPEDAL player walk=%d backward=%d cap=%.4f\n",walk,forward<0.f,cap);
@@ -3635,13 +3813,17 @@ bool K1EngageControl(CSWPlayerControl* control,float dt) {
     float front=movement.x*facing.x+movement.y*facing.y;
     float side=movement.x*facing.y-movement.y*facing.x;
     actor->SetSWAnimationSpeed(front,side);
+    if(walk && (forward || right) && std::getenv("K1_ENGAGE_WALK_RATE_TEST"))
+        fprintf(stderr,"K1_ENGAGE_WALK_RATE guard=%d native_base=%g cap=%g wish=%g speed=%g\n",
+            state.ForceWalk(),actor->GetServerCreature()->m_pStats->m_fWalkRate,cap,
+            cap*std::max(std::fabs(forward),std::fabs(right)),movement.Speed());
     if(K1EngageRangedGait(actor)) {
         const float speed=std::sqrt(front*front+side*side);
         const bool moving=speed>.05f;
         const float spread=RangedSpread(moving,walk,rangedModes[playerRanged.mode].feat,
             DexterityModifier(actor->GetServerCreature()));
         playerRanged.spread+=(spread-playerRanged.spread)*std::min(1.f,std::max(0.f,dt)*14.f);
-        const bool backward=keyS && !keyW;
+        const bool backward=forward<0.f;
         unsigned short animation=!moving?SERVER_ANIMATION_READY:walk?SERVER_ANIMATION_WALK:SERVER_ANIMATION_RUN;
         if(t3 && moving && !forward && right)
             animation=right>0?SERVER_ANIMATION_STRAFE_RIGHT:SERVER_ANIMATION_STRAFE_LEFT;
@@ -3651,7 +3833,7 @@ bool K1EngageControl(CSWPlayerControl* control,float dt) {
             playerRanged.gaitBlend=0.f;
             playerRanged.gait=gait;
         }
-        actor->m_animationSpeed=moving?(backward?-1.f:1.f)*speed/NativeMoveSpeed(actor->GetServerCreature(),walk):1.f;
+        actor->m_animationSpeed=moving?(backward?-1.f:1.f)*speed/baseSpeed:1.f;
         actor->SetAnimation(animation,0,0);
         if(std::getenv("K1_ENGAGE_RANGED_TEST")) {
             static int previous=-1;
@@ -3706,6 +3888,17 @@ static Vector RangedCameraEye(CSWCCreature* actor,CAurScene* scene,const Quatern
 }
 static bool RangedShoulderView() {return playerRanged.engaged && playerRanged.shoulderView;}
 
+static Quaternion RangedLockOrientation(const Vector& eye,const Quaternion& orbit) {
+    if(!RangedShoulderView() || padLockTarget==OBJECT_INVALID) return orbit;
+    const Vector toward=padLockChest-eye;
+    const float distance=std::hypot(toward.x,toward.y);
+    if(distance<.01f) return orbit;
+    constexpr float halfPi=1.5707963267948966f;
+    const float yaw=std::atan2(toward.y,toward.x);
+    const float pitch=std::atan2(toward.z,distance);
+    return Quaternion(Vector(0,0,1),yaw-halfPi)*Quaternion(Vector(1,0,0),halfPi+pitch);
+}
+
 bool K1EngageCamera(CSWCameraOnAStick* camera) {
     if(!K1EngageActive() || !camera->m_pTargetObject.m_pObject || !camera->m_pOwner->GetScene()) return false;
     CSWCCreature* actor=Actor();if(!actor) return false;
@@ -3716,7 +3909,7 @@ bool K1EngageCamera(CSWCameraOnAStick* camera) {
     Vector target=actor->m_position+Vector(0,0,pivotHeight);
     Vector eye=target+q.zdir()*engageOrbitRadius;
     eye=RangedShoulderView()?RangedCameraEye(actor,camera->m_pOwner->GetScene(),q,target):camera->Control_HitCheckCamera(eye);
-    camera->m_pOwner->SetPosition(eye);camera->m_pOwner->SetOrientation(q);
+    camera->m_pOwner->SetPosition(eye);camera->m_pOwner->SetOrientation(RangedLockOrientation(eye,q));
     camera->m_vLastCameraPosition=eye;camera->m_vLastTargetPosition=target;
     camera->m_fTurn=0;camera->m_fTiltAccel=0;
     camera->m_bMouseRotating=1;
@@ -3744,7 +3937,7 @@ bool K1EngageCamera(CSWBehaviorCameraCombat* camera) {
     Vector target=actor->m_position+Vector(0,0,pivotHeight);
     Vector eye=RangedShoulderView()?RangedCameraEye(actor,camera->m_pOwner->GetScene(),q,target):
         camera->DetermineSafePosition(actor,target+q.zdir()*engageOrbitRadius,actor->m_position);
-    camera->m_pOwner->SetPosition(eye);camera->m_pOwner->SetOrientation(q);
+    camera->m_pOwner->SetPosition(eye);camera->m_pOwner->SetOrientation(RangedLockOrientation(eye,q));
     camera->m_fTurn=camera->m_fMouseTurn=0;camera->m_bMouseRotating=1;
     return true;
 }
@@ -3800,6 +3993,20 @@ void SeedNativeCameraOrbit(CAurCamera* camera,CSWCCreature* actor,const Vector& 
 }
 
 void K1EngageRestoreCameraTarget(CAurCamera* camera) {
+    auto* app=g_pAppManager->m_pClientExoApp;
+    auto* module=app->GetModule();
+    auto* actor=Actor();
+    auto* behavior=camera->GetBehavior(-1);
+    const auto* gui=app->GetInGameGui();
+    if(K1EngageEnabled() && module && module->m_pCamera==camera && actor && gui &&
+       !app->m_pInternal->m_bAreaNotReadyToDisplay &&
+       !gui->m_nGlobalDialogState && !gui->m_dialogInputActive &&
+       module->m_nCameraMode==CClientOptions::CAMERA_MODE_ON_A_STICK &&
+       (!behavior || (behavior->GetType()==BEHAVIOR_CAMERA_ON_A_STICK &&
+          static_cast<CSWCameraOnAStick*>(behavior)->m_pTargetObject.m_pObject!=actor->GetCameraFollowPart())))
+        RebindRigFollowCamera(actor,module,camera,BEHAVIOR_CAMERA_ON_A_STICK,
+                             camera->GetPosition(),camera->GetOrientation());
+
     auto& blend = cameraBlend;
     if (blend.camera != camera ||
         blend.scene != camera->AsCAurObject()->GetScene()) return;
@@ -3907,6 +4114,7 @@ void K1EngagePresentCamera(CAurCamera* camera, float delta) {
                 blend.shownEye = follow->Control_HitCheckCamera(blend.shownEye);
         }
     }
+    if(active && shoulder) blend.shownOrientation=RangedLockOrientation(blend.shownEye,blend.shownOrientation);
     camera->SetPosition(blend.shownEye);
     camera->SetOrientation(blend.shownOrientation);
     blend.applied = true;
@@ -5892,9 +6100,13 @@ bool SwapNpcRig(NpcPlayback& npc,bool engage) {
         }
         return npc.body!=nullptr;
     }
-    const auto outgoing=CaptureUtilityPose(npc.body);npc.utilityBlend={};
     auto* owner=npc.owner;
     if(!owner || !owner->m_pCreatureAppearance) return false;
+    if(engage) {
+        const char* rig=NpcRigResource(npc.nativeResource.c_str(),owner->GetServerCreature());
+        if(!rig || !CanLoadEngageRig(CResRef(rig))) return false;
+    }
+    const auto outgoing=CaptureUtilityPose(npc.body);npc.utilityBlend={};
     if(!engage) {
         StopNpcMove(npc,owner->GetServerCreature());
         npc.attacking=npc.parrying=npc.closeGuard=false;
@@ -5912,6 +6124,14 @@ bool SwapNpcRig(NpcPlayback& npc,bool engage) {
     if(module && module->m_pArea) owner->AttachToScene(module->m_pArea->m_pScene);
     Gob* fresh=owner->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1);
     ok=ok && fresh && (engage?IsSourceBody(fresh):!IsSourceBody(fresh));
+    if(!ok && engage) {
+        npc.requested=false;
+        owner->m_pCreatureAppearance->m_nAppearanceId=0xffff;
+        owner->SetAppearance(&appearance,0x0f,1,0);
+        if(module && module->m_pArea) owner->AttachToScene(module->m_pArea->m_pScene);
+        fresh=owner->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1);
+        npc.body=fresh;
+    }
     if(ok) {
         // Track the live native body while a utility/status owns animation, so
         // the same combat intent/timers can resume after its actual completion.
@@ -6581,10 +6801,20 @@ void UpdateNpcPlayback() {
         const bool release=!same || !player || enemy==player || CombatDown(enemy) ||
             enemy->m_bPassiveAttackBehaviour || (!enemy->m_bCommandable && !NativeStatusAnimation(enemy)) ||
             (enemy->m_bInParty && !companion) ||
-            !SandboxTarget(enemy,player) ||
             enemy->GetArea()!=player->GetArea() || (!companion && state.mode==K1EngageState::Mode::Exploration);
-        if(release) {
+        auto* opponent=!release?SandboxTarget(enemy,player):nullptr;
+        if(release || !opponent) {
             StoreNpcPartyAmmo(enemy,npc);
+            if(!opponent && companion && !release && !NativeUtilityQueued(enemy) &&
+               !NativeStatusAnimation(enemy)) {
+                StopNpcMove(npc,enemy);
+                if(enemy->m_pCombatRound && !enemy->m_pCombatRound->m_bSpellCastRound)
+                    enemy->m_pCombatRound->EndCombatRound(0);
+                for(int action : {AIACTION_COMBAT,AIACTION_PHYSICAL_ATTACKS,
+                                 AIACTION_CHECK_MOVE_TO_OBJECT,AIACTION_CHECK_MOVE_TO_OBJECT_RADIUS})
+                    if(auto* queued=enemy->GetAction(action)) enemy->ClearAction(queued,1);
+                enemy->SetCombatState(0,1);
+            }
             if (enemy && EngagePartyMember(enemy) && npc.requested && npc.nativeMelee &&
                 NpcRangedEquipped(enemy) && enemy->m_pCombatRound->m_bRoundStarted &&
                 !enemy->m_pCombatRound->m_bSpellCastRound) {
@@ -6990,7 +7220,8 @@ void UpdateNpcPlayback() {
         float baseTime=0,baseLength=0;
         const bool baseChanged=npc.base!=base || !npc.body->GetAnimation(const_cast<char*>(base),&baseTime,&baseLength);
         const bool changed=attackStarted || baseChanged || npc.overlay!=overlay || blockRestart;
-        if(changed && std::getenv("K1_ENGAGE_ENEMY_AI_TEST"))
+        if(changed && (std::getenv("K1_ENGAGE_ENEMY_AI_TEST") ||
+           (companion && std::getenv("K1_CONTROLLER_TEST"))))
             fprintf(stderr,"K1_NPC_LAYER_CHANGE actor=%llu base=%s overlay=%s old_base=%s motion=%g move_state=%d running=%d attack_time=%g source_cmd=%d forward=%d right=%d\n",
                 npc.id,base,overlay?overlay:"none",npc.base?npc.base:"none",magnitude(motion),enemy->m_nMoveState,enemy->m_bRunning,time,
                 npc.sourceJediCommands,npc.commands.forward,npc.commands.right);
@@ -8192,12 +8423,14 @@ ParryAim ParryAimAt(CSWSCreature* enemy) {
     int width=0,height=0;AurGUIGetScreenSize(width,height);
     if(width<=0 || height<=0 || !K1SaberContact::Finite(screen)) return aim;
     aim.right=(.5f-screen.x)*width;aim.up=(screen.y-.5f)*height;
-    if(!ParryAimWithinArea(aim.right,aim.up,height)) return aim;
+    if(!padAim && !ParryAimWithinArea(aim.right,aim.up,height)) return aim;
     aim.target=enemy->m_objectId;aim.score=std::hypot(aim.right,aim.up)+distance*.01f;
-    aim.sector=ParrySector(aim.right,aim.up,8.f*height/720.f);
+    aim.sector=padAim?padGuardSector:ParrySector(aim.right,aim.up,8.f*height/720.f);
     return aim;
 }
 ParryAim SelectedParryAim() {
+    if(padAim)
+        return ParryAimAt(g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(padLockTarget));
     ParryAim best;
     for(const auto& entry:npcPlayback) {
         auto* enemy=g_pAppManager->m_pServerExoApp->GetCreatureByGameObjectID(entry.first);
@@ -9620,9 +9853,22 @@ void UpdatePoiseHud(CSWGuiMainInterface* hud) {
 
 void K1EngageHud(CSWGuiMainInterface* hud) {
     if (!K1EngageEnabled()) return;
+    constexpr int buttonWidth=140,buttonHeight=34,gap=12;
+    const bool controllerChoices=K1EngagePlanning() && K1ControllerPointerActive();
+    const int center=hud->m_extent.w/2,buttonY=hud->m_extent.h-190;
+    const CSWGuiExtent engageExtent(center-(controllerChoices?buttonWidth+gap/2:buttonWidth/2),
+        buttonY,buttonWidth,buttonHeight);
+    const CSWGuiExtent disengageExtent(center+gap/2,buttonY,buttonWidth,buttonHeight);
+    const auto positionButton=[](CSWGuiButton& button,const CSWGuiExtent& extent) {
+        if(button.m_extent.x!=extent.x || button.m_extent.y!=extent.y)
+            button.SetExtent(extent);
+        auto labelExtent=CSWGuiExtent::Intersection(button.m_border.GetInnerExtent(),
+            button.m_borderHilight.GetInnerExtent());
+        labelExtent.y-=2;
+        button.m_text.SetExtent(labelExtent);
+    };
     if (hudOwner != hud) {
         hudOwner = hud;
-        const CSWGuiExtent extent(hud->m_extent.w/2-70, hud->m_extent.h-190,140,34);
         CSWGuiTextParams label(hud->m_tbPause.m_text.m_params);
         label.SetText(CExoString("Engage"));
         label.SetAlignment(SWGUIALIGN_CENTER | SWGUIALIGN_MIDDLE);
@@ -9631,11 +9877,7 @@ void K1EngageHud(CSWGuiMainInterface* hud) {
             CResRef(), 2, 6, 1.0f, Vector(.934f,1.0f,.934f), 9);
         const CSWGuiBorderParams highlight(CResRef("boxline3"), CResRef("boxline4"),
             CResRef(), 2, 6, 1.0f, Vector(.871f,1.0f,.871f), 9);
-        hud->m_btnEngage.Initialize(extent,label,border,highlight);
-        // The font's visible glyphs sit two pixels below the text box center.
-        CSWGuiExtent labelExtent = hud->m_btnEngage.m_text.m_extent;
-        labelExtent.y -= 2;
-        hud->m_btnEngage.m_text.SetExtent(labelExtent);
+        hud->m_btnEngage.Initialize(engageExtent,label,border,highlight);
         // Like the other PC HUD buttons, highlight on hover without taking focus.
         hud->m_btnEngage.m_tail.bFocusOnHover = false;
         hud->m_btnEngage.AddEvent(SWGUIEVENT_FOCUS,hud,
@@ -9643,6 +9885,10 @@ void K1EngageHud(CSWGuiMainInterface* hud) {
         hud->m_btnEngage.AddEvent(INPUTEVENT_GUI_A,hud,
             static_cast<void(CSWGuiObject::*)(CSWGuiControl*)>(&CSWGuiMainInterface::OnFlourishButtonPressed));
         hud->AddControl(&hud->m_btnEngage);
+        label.SetText(CExoString("Disengage"));
+        hud->m_btnDisengage.Initialize(disengageExtent,label,border,highlight);
+        hud->m_btnDisengage.m_tail.bIgnoreMouse=true;
+        hud->AddControl(&hud->m_btnDisengage);
         hud->m_poiseWeapon.SetExtent(CSWGuiExtent(0,0,420,74));
         hud->m_poiseWeapon.m_tail.bIgnoreMouse=true;
         hud->AddControl(&hud->m_poiseWeapon);
@@ -9662,7 +9908,10 @@ void K1EngageHud(CSWGuiMainInterface* hud) {
         hud->m_parryReticle.m_tail.bIgnoreMouse=true;
         hud->AddControl(&hud->m_parryReticle);
     }
+    positionButton(hud->m_btnEngage,engageExtent);
+    positionButton(hud->m_btnDisengage,disengageExtent);
     hud->m_btnEngage.m_tail.bVisible = state.mode == K1EngageState::Mode::Planning;
+    hud->m_btnDisengage.m_tail.bVisible = controllerChoices;
     UpdatePoiseHud(hud);
     int reticleWidth=0,reticleHeight=0;AurGUIGetScreenSize(reticleWidth,reticleHeight);
     hud->m_parryReticle.SetExtent(CSWGuiExtent(0,0,reticleWidth,reticleHeight));
@@ -9672,12 +9921,13 @@ void K1EngageHud(CSWGuiMainInterface* hud) {
         hud->m_btnEngage.SetEnabled(enabled);
     const bool canCancel = CanCancelQueuedActions(ServerActor());
     hud->m_btnClearAll.m_tail.bVisible = state.mode != K1EngageState::Mode::Exploration &&
-        (canCancel || !Spotted());
+        (canCancel || (!hud->m_btnDisengage.m_tail.bVisible && !Spotted()));
     hud->m_btnClearAll.m_nToolTipStrRef = canCancel ? STRREF_TIP_CLEAR_COMBAT_ACTION : STRREF_TIP_DISENGAGE;
 }
 void K1EngageHudDestroyed(CSWGuiMainInterface* hud) {
     if (hudOwner==hud) {
         WearablePoseDonors().clear();
+        unavailableEngageRigs.clear();
         playerPlayback.nativeGait={};
         ReleaseNpcPlayback();
         cameraBlend = {};
@@ -9854,8 +10104,8 @@ void ControlProbeTick(int& phase,int& ticks,unsigned long long opponentId) {
         if(std::getenv("K1_ENGAGE_EXPECT_MISSING_RIG")) {
             check(RigModeEnabled() && !entered && !rigBodyRequested && !rigBodyOwner,
                 "missing_rig_rejects_ownership");
-            check(before==actor->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1) && K1EngagePlanning() && !IsGamePaused(),
-                "missing_rig_preserves_native_body_and_slow_planning");
+            check(before==actor->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1) && !K1EngagePlanning() && !K1EngageEngaged() && !IsGamePaused(),
+                "missing_rig_preserves_native_body_and_releases_planning");
             check(CheckRigActorOwnership(actor,false,nativeTexture,nativeHead,nativeWeapon,"missing"),"missing_rig_preserves_native_attachments");
             check(CheckRigActorNativePose(actor,"missing"),"missing_rig_preserves_native_pose");
             fprintf(stderr,"K1_ENGAGE_MISSING_RIG_%s\nK1_ENGAGE_CONTROL_%s\n",ok?"PASS":"FAIL",ok?"PASS":"FAIL");
@@ -11318,7 +11568,7 @@ void FeatDamageProbe(CSWSCreature* player) {
         attack->ClearAttackData();
     }
     const auto description=g_pRules->GetFeat(dueling[1])->GetDescriptionText();
-    ok=ok && strstr(description.CStr(),"+2 to damage")!=nullptr;
+    ok=ok && strstr(description.CStr(),"+2 damage and +2 Defense")!=nullptr;
     fprintf(stderr,"K1_FEAT_DAMAGE_%s melee=1 blaster=1 dueling=1,2,3 focus=1 force_jump=4,8\n",ok?"PASS":"FAIL");
 }
 void SandboxTick() {
@@ -11349,6 +11599,24 @@ void SandboxTick() {
         sandboxSession = true;
     if(!sandboxReady && sandboxSession && K1EngageArenaLoadoutActive())sandboxReady=true;
     if(!sandboxReady)return;
+    if(std::getenv("K1_SHARED_ARMOR_TEST"))SharedArmorAnimationProbe();
+    if(std::getenv("K1_COMBAT_DESCRIPTION_TEST")) {
+        static bool checked=false;
+        if(!checked) {
+            checked=true;
+            auto* app=g_pAppManager->m_pClientExoApp;
+            const bool attributes=strstr(app->GetGUIString(STRREF_STRENGTH_DESCRIPTION).CStr(),"melee clashes") &&
+                strstr(app->GetGUIString(STRREF_DEXTERITY_DESCRIPTION).CStr(),"0.01 seconds");
+            const bool defense=strstr(app->GetGUIString(STRREF_K1_DEFENSE_DESCRIPTION).CStr(),"50% at 31");
+            const bool feats=strstr(app->GetGUIString(1152).CStr(),"Trains Yellow stance") &&
+                strstr(app->GetGUIString(41932).CStr(),"+2 damage and +2 Defense") &&
+                strstr(app->GetGUIString(1148).CStr(),"where you aim");
+            const auto speed=app->GetGUIString(1237);
+            const bool powers=strstr(speed.CStr(),"36 seconds") && strstr(speed.CStr(),"melee swing speed by 15%");
+            fprintf(stderr,"K1_COMBAT_DESCRIPTION_%s attributes=%d defense=%d feats=%d powers=%d\n",
+                    attributes && defense && feats && powers?"PASS":"FAIL",attributes,defense,feats,powers);
+        }
+    }
     if(std::getenv("K1_PORTABLE_SMOKE")) {
         static bool checked=false;
         if(!checked){checked=true;const bool ok=!PurpleMode() && MeleeStanceRank(ServerActor(),3)==0 &&
@@ -13173,6 +13441,16 @@ void ArenaTick() {
 
         actor->SetCurrentHitPoints(actor->GetMaxHitPoints(0));
         opponentId=npc->m_objectId;
+        if(std::getenv("K1_ENGAGE_WALK_RATE_FIXTURE"))
+            actor->m_pStats->m_fWalkRate=1.7f;
+        if(std::getenv("K1_CONTROLLER_PARTY_TEST")) {
+            auto* party=server->GetPartyTable();
+            party->AddNPC(2,CExoString("p_carth"));
+            const auto id=party->SpawnNPC(2,1,actor->m_position+Vector(0,1.5f,0),
+                actor->m_orientation,1);
+            const bool added=party->AddMember(2,id)!=0;
+            fprintf(stderr,"K1_CONTROLLER party_fixture added=%d\n",added);
+        }
         fprintf(stderr,"K1_ENGAGE_ARENA_%s module=%s actor=%llu npc=%llu position=%.4f,%.4f,%.4f party=%d\n",
             ok?"PASS":"FAIL",app->GetModule()->m_sModuleName.CStr(),actor->m_objectId,npc->m_objectId,
             actor->m_position.x,actor->m_position.y,actor->m_position.z,server->GetPartyTable()->m_nNumPartyMembers);

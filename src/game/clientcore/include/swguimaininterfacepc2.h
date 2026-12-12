@@ -737,6 +737,9 @@ public:
 #if KOTOR1 && defined(K2_UI_PC) && defined(K2_HOST_BUILD)
     // Local PC prototype control; original reconstructed member offsets stay intact.
     CSWGuiButton m_btnEngage;
+    CSWGuiButton m_btnDisengage;
+    int m_controllerPlanningAction = -1;
+    bool K1ControllerHudInput(unsigned pressed, bool navigation, bool planning);
     K1PoiseWeaponView m_poiseWeapon;
     K1PoiseWeaponView m_poiseOffhand;
     CSWGuiLabel m_poisePercent;

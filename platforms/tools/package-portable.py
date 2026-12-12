@@ -6,6 +6,10 @@ from pathlib import Path
 import argparse, ctypes as c, hashlib, json, os, re, shutil, struct, subprocess, zipfile
 
 REPO = Path(__file__).resolve().parents[2]
+def portable_override_path(name):
+    folder = 'english-fonts' if re.fullmatch(r'(?:dialogfont|fnt_)\w+\.tpc', name, re.I) else 'override'
+    return f'{folder}/{name}'
+
 def digest(data): return hashlib.sha256(data).hexdigest()
 def private(data):
     hits = []
@@ -79,7 +83,8 @@ def package_release(args):
         bases.append(((kind,name,int(offset),int(size),expected),data))
     previous={r[0]:r for l in old.read(prefix+'data/patches.tsv').decode().splitlines() if l.strip() for r in [l.split('\t')]}
     profile=REPO/'platforms/out/k1-engage-prototype/elbow-arena/profile'
-    names={Path(n).name for n in previous if n.startswith('override/')}; native={}; expected={}
+    override_prefixes = ('override/', 'english-fonts/')
+    names={Path(n).name for n in previous if n.startswith(override_prefixes)}; native={}; expected={}
     for folder,report in [('unnamed-melee-npcs','catalog-report.json'),('unnamed-melee-npcs','rig-report.json'),('armor-rigs','rig-report.json'),('npc-dismemberment','runtime-report.json')]:
         record=json.loads((REPO/'platforms/out'/folder/report).read_text())
         assert record.get('component_pass') or record.get('native_data_pass')
@@ -96,6 +101,9 @@ def package_release(args):
         cells=row.split()
         for index in [5,6]:native[cells[index]]=cells[2] if cells[2]!='****' else cells[1]
     def override_source(name):
+        localized_path = profile / portable_override_path(name)
+        if localized_path.is_file():
+            return localized_path
         path = profile / 'override' / name
         if path.is_file():
             return path
@@ -105,8 +113,8 @@ def package_release(args):
             if asset.is_file():
                 return asset
         return path
-    targets=[('override/'+name,override_source(name)) for name in sorted(names)]
-    targets += [(name,profile/name) for name in previous if not name.startswith('override/')]
+    targets=[(portable_override_path(name),override_source(name)) for name in sorted(names)]
+    targets += [(name,profile/name) for name in previous if not name.startswith(override_prefixes)]
     output.mkdir();(output/'data').mkdir();(output/'bin').mkdir()
     def add_base(value):
         kind,name,offset,data=value;record=(kind,name,offset,len(data),digest(data))
@@ -119,7 +127,7 @@ def package_release(args):
         data=path.read_bytes();assert not private(data), 'Private target: '+name
         value=digest(data)
         if path.name in expected:assert value==expected[path.name], 'Prepared asset hash mismatch: '+path.name
-        prior=previous.get(name)
+        prior=previous.get(name) or (previous.get('override/'+path.name) if name.startswith('english-fonts/') else None)
         if prior and value==prior[3]:
             index=int(prior[1]);patch=old.read(prefix+'data/'+prior[2]);reused+=1
         else:
@@ -212,7 +220,7 @@ def main():
     allowed=re.compile(r'^(?:k1(?:j\w+|d[psd]\w+|dark\w+|cuts|yellow|fnt\w+)|jkcap(?:gl)?|jkscorch[123]|(?:dialogfont|fnt_)\w+|ios_button_\w+|(?:black|white|start)button_\w+)\.(?:mdl|mdx|tpc|tga|txi|wav|utc|2da)$')
     assets=sorted((profile/'override').iterdir())
     assert len(assets)==177 and all(allowed.fullmatch(p.name) for p in assets)
-    targets=[('override/'+p.name,p) for p in assets]
+    targets=[(portable_override_path(p.name),p) for p in assets]
     targets += [('modules/k1arena.mod',profile/'modules/k1arena.mod')]
     targets += [('jka-marks/'+n,profile/'jka-marks'/n) for n in ('rivet.tga','glow.tga')]
     targets += [('saves/000003 - Game2/'+n,profile/'saves/000003 - Game2'/n) for n in ('GLOBALVARS.res','PARTYTABLE.res','SAVEGAME.sav','savenfo.res')]

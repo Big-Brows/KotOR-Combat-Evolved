@@ -5853,8 +5853,94 @@ void CSWGuiMainInterface::OnK1ConsoleBoxWheelDown(CSWGuiControl* pControl) {
 #endif
 
 #if KOTOR1
+#if defined(K2_UI_PC) && defined(K2_HOST_BUILD)
+bool CSWGuiMainInterface::K1ControllerHudInput(unsigned pressed,bool navigation,bool planning) {
+    constexpr int engage=7,disengage=8;
+    const int slotCount=planning?9:7;
+    auto& slot=m_controllerPlanningAction;
+    const auto focus=[&](int index,bool active) {
+        if(index<0) return;
+        if(index==engage || index==disengage) {
+            (index==engage?m_btnEngage:m_btnDisengage).SetActive(active);
+            return;
+        }
+        auto* widget=GetActionByIndex(index);
+        if(widget->m_button.m_tail.bActive!=active)
+            widget->m_button.HandleInputEvent(active?SWGUIEVENT_FOCUS:SWGUIEVENT_UNFOCUS,1);
+        if(widget->m_icon.m_tail.bActive!=active)
+            widget->m_icon.HandleInputEvent(active?SWGUIEVENT_FOCUS:SWGUIEVENT_UNFOCUS,1);
+    };
+    if(!navigation) {
+        focus(slot,false);
+        slot=-1;
+        return false;
+    }
+    const int previous=slot;
+    if((pressed & K1PadCancel) || slot>=slotCount ||
+       (slot>=0 && slot<engage && GetActionByIndex(slot)->m_bEmpty))
+        slot=-1;
+    if(planning && slot<0) slot=engage;
+    const bool horizontal=(pressed & (K1PadLeft|K1PadRight))!=0;
+    const bool vertical=(pressed & (K1PadUp|K1PadDown))!=0;
+    if(horizontal || (vertical && slot<0)) {
+        const int direction=(pressed & (K1PadRight|K1PadDown))?1:-1;
+        int candidate=slot>=0?slot:direction>0?slotCount-1:0;
+        for(int i=0;i<slotCount;++i) {
+            candidate=(candidate+direction+slotCount)%slotCount;
+            auto* widget=GetActionByIndex(candidate);
+            if(candidate<engage && (widget->m_bEmpty || !widget->m_icon.m_tail.bVisible))
+                continue;
+            slot=candidate;
+            m_pGuiManager->PlayGuiSound(GUISOUND_ENTERED_DEFAULT);
+            break;
+        }
+    }
+    if(previous!=slot) focus(previous,false);
+    if(slot<0) return false;
+    focus(slot,true);
+    if(slot>=engage) {
+        if(pressed & K1PadConfirm) {
+            const bool accepted=slot==disengage?K1EngageTryDisengage():K1EngageEnter();
+            if(std::getenv("K1_CONTROLLER_TEST"))
+                fprintf(stderr,"K1_CONTROLLER confirm_disengage=%d accepted=%d\n",slot==disengage,accepted);
+        }
+        return false;
+    }
+    if(vertical && previous==slot) {
+        const bool next=(pressed & K1PadDown)!=0;
+        if(slot<4) {
+            if(next) SelectNextPersonalAction(slot);
+            else SelectPrevPersonalAction(slot);
+        } else {
+            if(next) m_targetActionMenu.SelectNextAction(slot-4);
+            else m_targetActionMenu.SelectPrevAction(slot-4);
+        }
+    }
+    if(slot<4) {
+        m_nFocusedAction=slot;
+        UpdateActionDescription();
+    } else m_targetActionMenu.m_nFocusedAction=slot-4;
+    if(pressed & K1PadQueueAbility) {
+        if(slot<4) DoPersonalAction(slot,0);
+        else DoTargetAction(slot-4,0);
+        if(std::getenv("K1_CONTROLLER_TEST"))
+            fprintf(stderr,"K1_CONTROLLER queue_ability slot=%d planning=%d\n",slot,planning);
+    }
+    if(pressed && std::getenv("K1_CONTROLLER_TEST"))
+        fprintf(stderr,"K1_CONTROLLER planning_ability slot=%d buttons=%x\n",slot,pressed);
+    return true;
+}
+#endif
 void CSWGuiMainInterface::HandleInputEvent(int nType, int nValue) {
     K2_UNUSED(nValue);
+#if defined(K2_UI_PC) && defined(K2_HOST_BUILD)
+    // The PC HUD has its own shortcuts and does not use the legacy gamepad overlay.
+    if(nType==INPUTEVENT_GUI_Y) return;
+    if(nType==INPUTEVENT_GUI_X && K1EngageEnabled()) return;
+    if(K1ControllerHudNavigation() && (nType==INPUTEVENT_GUI_B ||
+       (nType>=INPUTEVENT_GUI_DPAD_UP && nType<=INPUTEVENT_GUI_DPAD_RIGHT)))
+        return;
+#endif
 #ifdef K1_UI_XBOX
     {
         CSWCCreature* pPC = g_pAppManager->m_pClientExoApp->GetSWParty()->GetPlayerCharacter();
@@ -7530,6 +7616,9 @@ void CSWGuiMainInterface::DoTargetAction(int nIndex, int nTarget) {
 
 #if KOTOR1
 void CSWGuiMainInterface::PopupActionMenu(int nIndex) {
+#if defined(K2_UI_PC) && defined(K2_HOST_BUILD)
+    if(K1EngageEnabled() && K1ControllerPointerActive()) return;
+#endif
     if (nIndex < 0) {
         IosActionMenuCount = 0;
         return;
@@ -8897,6 +8986,72 @@ void CSWGuiMainInterface::Draw(float fDelta) {
         UpdateActionQueue();
 
     if (g_bShowIndicator != 0) {
+#if defined(K2_UI_PC)
+        static const bool hideCombatUi = std::getenv("K1_NO_COMBAT_UI") != nullptr;
+        struct CombatUiMask {
+            CSWGuiControl* controls[64];
+            bool visibility[64];
+            unsigned count = 0;
+
+            void Hide(CSWGuiControl& control) {
+                controls[count] = &control;
+                visibility[count++] = control.m_tail.bVisible;
+                control.m_tail.bVisible = false;
+            }
+
+            void Restore() {
+                while (count) {
+                    --count;
+                    controls[count]->m_tail.bVisible = visibility[count];
+                }
+            }
+        } combatUi;
+        if (hideCombatUi) {
+            CSWGuiControl* const controls[] = {
+                     &m_parryReticle,
+                     &m_poiseWeapon,
+                     &m_poiseOffhand,
+                     &m_poisePercent,
+                     &m_rangedFeatIcon,
+                     &m_lblTargetIndicator,
+                     &m_reticleLabel,
+                     &m_lblCombatModeMsg,
+                     &m_lblCombatModeMsg2,
+                     &m_lblCombatMsgBg,
+                     &m_btnEngage,
+                     &m_btnDisengage,
+                     &m_btnClearAll,
+                     &m_lblCombatBg1,
+                     &m_lblCombatBg2,
+                     &m_lblCombatBg3,
+                     &m_lblActionQueue,
+                     &m_actionQueueHilight,
+                     &m_btnClearOne,
+                     &m_btnClearOne2 };
+            for (auto* control : controls)
+                combatUi.Hide(*control);
+            for (auto& icon : m_actionQueueIcons)
+                combatUi.Hide(icon);
+            const bool paused = K1EngagePlanning() || g_pAppManager->m_pServerExoApp->GetPauseState(2);
+            if (paused) {
+                combatUi.Hide(m_lblMoulding1);
+                combatUi.Hide(m_lblMoulding2);
+                combatUi.Hide(m_actionDescLabel);
+                combatUi.Hide(m_actionDescLabel2);
+                for (auto& action : m_personalActionWidgets) {
+                    combatUi.Hide(action.m_button);
+                    combatUi.Hide(action.m_icon);
+                    combatUi.Hide(action.m_btnUp);
+                    combatUi.Hide(action.m_btnDown);
+                }
+            }
+            static bool traced[2]{};
+            if (!traced[paused]) {
+                traced[paused] = true;
+                fprintf(stderr, "K1_NO_COMBAT_UI masked=%u paused=%d\n", combatUi.count, paused);
+            }
+        }
+#endif
         DrawMap(fDelta);
 #ifdef K1_UI_XBOX
         // xbox: the caption plate first, clipped (see K1ConsoleDrawPlate), then the rest without it.
@@ -8965,7 +9120,11 @@ void CSWGuiMainInterface::Draw(float fDelta) {
         for(int i=0;i<3;++i) poiseBannerControls[i]->m_tail.bVisible=poiseBannerVisible[i];
 #endif
 #endif
-        m_targetActionMenu.Draw(fDelta);
+#if defined(K2_UI_PC)
+        combatUi.Restore();
+        if (!hideCombatUi)
+#endif
+            m_targetActionMenu.Draw(fDelta);
         AurGUIStartLayer();
         if (AurGUISetupViewport(m_extent.x, m_extent.y, m_extent.w, m_extent.h, m_vColor, false,
                                 m_fAlpha)) {

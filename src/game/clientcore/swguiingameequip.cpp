@@ -1,6 +1,9 @@
 #include "k2stdint.h"
 #include "strref.h"
 #include "swguiingameequip.h"
+#if KOTOR1 && defined(K2_UI_PC) && defined(K2_HOST_BUILD)
+#include "port/k1engage.h"
+#endif
 
 #include "swguicontrol.h"
 #include "exoresman.h"
@@ -3193,6 +3196,28 @@ CSWGuiContainer::~CSWGuiContainer()
 
 void CSWGuiContainer::HandleInputEvent(int nType, int nVal)
 {
+#if KOTOR1 && defined(K2_UI_PC) && defined(K2_HOST_BUILD)
+    auto* focus=GetActiveControl();
+    if(nVal && (m_nState & 1) && K1ControllerPointerActive()) {
+        CSWGuiButton* choices[]={&m_btnOk,&m_btnGiveItems,&m_btnCancel};
+        int selected=-1;
+        for(int i=0;i<3;++i) if(focus==choices[i]) selected=i;
+        if(nType==INPUTEVENT_GUI_DPAD_UP || nType==INPUTEVENT_GUI_DPAD_DOWN) {
+            const int direction=nType==INPUTEVENT_GUI_DPAD_DOWN?1:-1;
+            if(selected<0) selected=direction>0?2:0;
+            selected=(selected+direction+3)%3;
+            SetActiveControl(choices[selected],1);
+            if(std::getenv("K1_CONTROLLER_TEST"))
+                fprintf(stderr,"K1_CONTROLLER loot_choice=%d\n",selected);
+            return;
+        }
+        if(nType==INPUTEVENT_GUI_A && selected>=0) {
+            const int actions[]={INPUTEVENT_GUI_START,INPUTEVENT_GUI_X,INPUTEVENT_GUI_B};
+            HandleInputEvent(actions[selected],nVal);
+            return;
+        }
+    }
+#endif
     if (nVal != 0) {
         switch (nType) {
         case INPUTEVENT_GUI_B:
@@ -3373,7 +3398,11 @@ void CSWGuiContainer::SetContainer(unsigned long long objId, int flag)
     m_lstItems.bNoSelection = 1;
     m_lstItems.SetEnabled(0);
     SetActiveControl(0, 0);
+#if KOTOR1 && defined(K2_UI_PC) && defined(K2_HOST_BUILD)
+    SetActiveControl(K1ControllerPointerActive()?&m_btnOk:static_cast<CSWGuiControl*>(&m_lstItems),0);
+#else
     SetActiveControl(&m_lstItems, 0);
+#endif
 #if KOTOR1
     IosAddButtonIcon(&m_btnGiveItems, 'x');
     IosAddButtonIcon(&m_btnOk, 'a');

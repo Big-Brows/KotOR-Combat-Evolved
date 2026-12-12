@@ -131,8 +131,18 @@ void PrepareArena(const fs::path& package, const fs::path& profile,
         auto extension = destination.extension().string();
         bool lazy = lazyModels && name.compare(0, 9, "override/") == 0 &&
                     (extension == ".mdl" || extension == ".mdx");
+        const auto removeLegacyFont = [&] {
+            if (name.compare(0, 14, "english-fonts/") != 0) return;
+            const auto oldFont = profile / L"override" / destination.filename();
+            CheckLocalPath(oldFont);
+            if (fs::is_regular_file(oldFont) && FileHash(oldFont) == hash)
+                fs::remove(oldFont);
+        };
         // First-run fixture saves are never written over a player's saves.
-        if (!lazy && fs::exists(destination) && FileHash(destination) == hash) continue;
+        if (!lazy && fs::exists(destination) && FileHash(destination) == hash) {
+            removeLegacyFont();
+            continue;
+        }
         auto sourceIndex = std::stoull(index);
         Require(sourceIndex < bases.size());
         const auto patchPath = package / L"data" / Relative(patchName);
@@ -197,6 +207,7 @@ void PrepareArena(const fs::path& package, const fs::path& profile,
         file.write(reinterpret_cast<const char*>(restored.data()), restored.size());
         file.close(); Require(bool(file));
         Require(MoveFileExW(pending.c_str(), destination.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE);
+        removeLegacyFont();
     }
     if (stagedSeed) {
         CheckLocalPath(seed); CheckLocalPath(pendingSeed);

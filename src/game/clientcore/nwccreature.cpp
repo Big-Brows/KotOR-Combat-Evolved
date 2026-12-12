@@ -9527,7 +9527,15 @@ int CSWCCreature::LoadModel(const CResRef& r, unsigned char a, unsigned char b)
 #else
     const CResRef& requested=r;
 #endif
-    if (!m_pModel->LoadModel(requested, a)) {
+    bool loaded=m_pModel->LoadModel(requested,a)!=0;
+#if KOTOR1 && defined(K2_UI_PC)
+    if(!loaded && rig && a==CSWCAnimBase::ANIM_MODEL_BODY) {
+        loaded=m_pModel->LoadModel(r,a)!=0;
+        fprintf(stderr,"K1_ENGAGE_NATIVE_BODY_FALLBACK rig=%s body=%s restored=%d\n",
+                requested.GetResRefStr(),r.GetResRefStr(),loaded);
+    }
+#endif
+    if (!loaded) {
         char buf[256];
         snprintff(buf, sizeof(buf), "CSWCCreature::LoadModel(): Failed to load creature model '%s'.",
                   r.GetResRefStr());

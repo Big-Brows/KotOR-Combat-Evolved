@@ -558,7 +558,7 @@ enum GamepadButton {
     GAMEPAD_LB = 0x10, GAMEPAD_RB = 0x20, GAMEPAD_LT = 0x40, GAMEPAD_RT = 0x80,
     GAMEPAD_UP = 0x100, GAMEPAD_DOWN = 0x200, GAMEPAD_LEFT = 0x400, GAMEPAD_RIGHT = 0x800,
     GAMEPAD_PAUSE = 0x1000, GAMEPAD_RSTICK_UP = 0x2000, GAMEPAD_RSTICK_DOWN = 0x4000,
-#ifdef K1_UI_XBOX
+#if defined(K1_UI_XBOX) || (defined(K2_HOST_BUILD) && defined(K2_UI_PC))
     GAMEPAD_START = 0x80000, GAMEPAD_BACK = 0x100000, GAMEPAD_LSCLICK = 0x200000,
     GAMEPAD_RSCLICK = 0x400000,
 #endif
@@ -569,7 +569,7 @@ int ENTERBACKGROUND_AS_GAMEPAD_PAUSE_ID = 256;
 std::map<int, GamepadButton> gamepadButtonById = {
     {0, GAMEPAD_A}, {1, GAMEPAD_B}, {2, GAMEPAD_X}, {3, GAMEPAD_Y},
     {9, GAMEPAD_LB}, {10, GAMEPAD_RB},
-#ifdef K1_UI_XBOX
+#if defined(K1_UI_XBOX) || (defined(K2_HOST_BUILD) && defined(K2_UI_PC))
     {4, GAMEPAD_BACK}, {5, GAMEPAD_PAUSE}, {6, GAMEPAD_START},
     {7, GAMEPAD_LSCLICK}, {8, GAMEPAD_RSCLICK},
 #else
@@ -585,6 +585,9 @@ std::map<int, GamepadButton> gamepadButtonByHatId = {
 };
 unsigned int pressedGamepadButtons;
 unsigned int pressedGamepadButtonsThisFrame;
+#if defined(K2_HOST_BUILD) && defined(K2_UI_PC)
+bool k1ControllerPointer=false;
+#endif
 int pressedKey;
 std::list<SDL_Joystick*> joysticks;
 unsigned long long ms_per_tick;
@@ -673,7 +676,7 @@ static void PcMouseLookUpdate()
     }
 }
 #endif
-#ifdef K1_UI_XBOX
+#if defined(K1_UI_XBOX) || (KOTOR1 && defined(K2_HOST_BUILD) && defined(K2_UI_PC))
 // xbox UI: the mouse is a plain pointer (hover, the two buttons, the wheel) for the menus and
 // panels, and right-drag looks (left + right walks) in the game as in pc. A pad press hides it and
 // parks it off screen until it moves again (shim/shim_cursor.cpp).
@@ -785,9 +788,13 @@ void ReplaceGamepadInputForCombo(unsigned int nCombo, unsigned int nReplacement)
 static inline void AxisAsButtons(short nValue, unsigned int nPlus, unsigned int nMinus)
 {
     if (nValue > 10000) {
+        pressedGamepadButtons &= ~nMinus;
+        pressedGamepadButtonsThisFrame &= ~nMinus;
         if (!(pressedGamepadButtons & nPlus))
             pressedGamepadButtonsThisFrame |= nPlus;
     } else if (nValue < -10000) {
+        pressedGamepadButtons &= ~nPlus;
+        pressedGamepadButtonsThisFrame &= ~nPlus;
         if (!(pressedGamepadButtons & nMinus))
             pressedGamepadButtonsThisFrame |= nMinus;
     } else {
@@ -1043,6 +1050,14 @@ extern "C" int SDL_main(int argc, char** argv)
 #ifdef K1_UI_XBOX
             if (k2shim_pad_activity(&ev) && k2shim_pointer_from_pad())
                 GameMouseMove(true, XBOX_POINTER_PARKED, XBOX_POINTER_PARKED);
+#elif KOTOR1 && defined(K2_HOST_BUILD) && defined(K2_UI_PC)
+            if (k2shim_pad_activity(&ev)) {
+                k1ControllerPointer=true;
+                k2shim_pointer_from_pad();
+            } else if(ev.type==SDL_MOUSEMOTION && (ev.motion.xrel || ev.motion.yrel)) {
+                k1ControllerPointer=false;
+                k2shim_pointer_from_mouse();
+            }
 #endif
             switch (ev.type) {
 #ifdef K2_UI_PC
@@ -1323,7 +1338,11 @@ extern "C" int SDL_main(int argc, char** argv)
             case SDL_JOYAXISMOTION:
                 switch (ev.jaxis.axis) {
                 case 0:
+#if defined(K2_HOST_BUILD) && defined(K2_UI_PC)
+                    if ((!IsGUIInGameOn() || IosAnyMainPanelUp() || K2HostModalPanelUp()) && GetMiniGamePlayingType() == 0) {
+#else
                     if ((!IsGUIInGameOn() || IosAnyMainPanelUp()) && GetMiniGamePlayingType() == 0) {
+#endif
                         AxisAsButtons(ev.jaxis.value, GAMEPAD_RIGHT, GAMEPAD_LEFT);
                         ios_gamepad_analog0X = 0.0f;
                     } else {
@@ -1331,7 +1350,11 @@ extern "C" int SDL_main(int argc, char** argv)
                     }
                     break;
                 case 1:
+#if defined(K2_HOST_BUILD) && defined(K2_UI_PC)
+                    if ((!IsGUIInGameOn() || IosAnyMainPanelUp() || K2HostModalPanelUp()) && GetMiniGamePlayingType() == 0) {
+#else
                     if ((!IsGUIInGameOn() || IosAnyMainPanelUp()) && GetMiniGamePlayingType() == 0) {
+#endif
                         AxisAsButtons(ev.jaxis.value, GAMEPAD_DOWN, GAMEPAD_UP);
                         ios_gamepad_analog0Y = 0.0f;
                     } else {

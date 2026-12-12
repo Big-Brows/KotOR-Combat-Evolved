@@ -391,8 +391,17 @@ void CSWGuiPowersLevelUp::BuildButtons()
 // A: accept. B: cancel. X: commit the focused row. Y: recommend. The eight arrow and trigger codes
 // go to the chart, whose hit result re-focuses a row. Everything else, and every release, falls
 // through to the base, which is why the base call sits after the switch.
+#if KOTOR1 && defined(K2_UI_PC)
+#include "k1levelupfooter.h"
+#endif
 void CSWGuiPowersLevelUp::HandleInputEvent(int nEvent, int nArg)
 {
+#if KOTOR1 && defined(K2_UI_PC)
+    bool footerConfirm=false;
+    if(nArg &&
+       K1LevelUpFooter(*this,m_btnRecommended,m_btnBack,m_btnAccept,nEvent,footerConfirm))
+        return;
+#endif
     if (nArg != 0)
     {
         switch (nEvent)
@@ -440,6 +449,9 @@ void CSWGuiPowersLevelUp::HandleInputEvent(int nEvent, int nArg)
         }
     }
 
+#if KOTOR1 && defined(K2_UI_PC)
+    if(footerConfirm) return;
+#endif
     CSWGuiPanel::HandleInputEvent(nEvent, nArg);
 }
 

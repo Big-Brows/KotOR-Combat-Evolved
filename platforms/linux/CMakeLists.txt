@@ -48,6 +48,9 @@ add_library(k2_platform STATIC
   ${K2P_QOL_SOURCE}
   ${K2P_EMBED_SOURCE}
   ${K2P_K1_PLATFORM_SOURCE})
+if(K2P_GAME STREQUAL "k1")
+  target_compile_definitions(k2_platform PRIVATE K2P_NATIVE_LAZY_MODELS=1)
+endif()
 target_include_directories(k2_platform BEFORE PRIVATE "${K2P_GLIBC_INCLUDE}")   # the engine's view of glibc
 target_include_directories(k2_platform PRIVATE "${K2P_DIR}/compat/include" ${K2_INCLUDE_DIRS})
 # The shim includes engine headers (WinThreadsMP.h, ...): same host dialect as k2_engine.

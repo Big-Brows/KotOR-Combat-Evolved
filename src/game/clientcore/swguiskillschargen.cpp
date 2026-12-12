@@ -551,8 +551,17 @@ void CSWGuiSkillsCharGen::ConfirmAccept(CSWGuiControl* pControl)
 // Routes the A, B and Y buttons, the two triggers onto the plus and minus buttons, and the
 // page-up/page-down events onto the description box. Every button release falls through to the
 // base, which is why the base call sits after the switch rather than in a default arm.
+#if KOTOR1 && defined(K2_UI_PC)
+#include "k1levelupfooter.h"
+#endif
 void CSWGuiSkillsCharGen::HandleInputEvent(int nEvent, int nArg)
 {
+#if KOTOR1 && defined(K2_UI_PC)
+    bool footerConfirm=false;
+    if(nArg && (m_bLevelUp != 0) &&
+       K1LevelUpFooter(*this,m_btnRecommended,m_btnBack,m_btnAccept,nEvent,footerConfirm))
+        return;
+#endif
     if (nArg != 0)
     {
         switch (nEvent)
@@ -613,6 +622,9 @@ void CSWGuiSkillsCharGen::HandleInputEvent(int nEvent, int nArg)
         }
     }
 
+#if KOTOR1 && defined(K2_UI_PC)
+    if(footerConfirm) return;
+#endif
     CSWGuiPanel::HandleInputEvent(nEvent, nArg);
 }
 

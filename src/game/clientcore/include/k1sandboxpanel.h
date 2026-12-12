@@ -1,5 +1,6 @@
 #include "k1sandboxbrowser.h"
 #include "k1sandboxpreview.h"
+#include "k1sandboxpadscroll.h"
 struct K1SandboxMenuMemory {bool valid=false,friendly=false;int faction=-1,type=-1,variant=0,look=0,color=0,combat=0,factionTop=0,typeTop=0,focus=0;CExoString status;};
 K1SandboxMenuMemory sandboxMenuMemory;
 class K1SandboxList final:public CSWGuiListBox {
@@ -17,6 +18,9 @@ public:
     enum Action {StanceLeft,StanceRight,AppearanceLeft,AppearanceRight,Team,Ai,TargetPlayer,Spawn,Close,ColorLeft,ColorRight,CombatLeft,CombatRight,Count};
     CSWGuiButton buttons[Count];
     K1SandboxList factions,types;
+    K1SandboxPadScroll padScroll;
+    CSWGuiControl* optionsReturn=&factions;
+    bool detailRight=false;
     CSWGuiLabel title,variantLabel,appearanceLabel,statsLabel,status,colorLabel,combatLabel;
     K1SandboxPreview preview;
     std::vector<K1SandboxFaction> browser;
@@ -57,7 +61,8 @@ public:
             const bool chosen=i==index;row->m_text.m_params.SetColor(chosen?Vector(1.f,.85f,.05f):Vector(0.f,.66f,.98f));
             const CSWGuiColor tint=chosen?CSWGuiColor(1.f,.85f,.05f):CSWGuiColor(.934f,1.f,.934f);
             row->m_border.m_params.m_color=tint;row->m_borderHilight.m_params.m_color=tint;
-        }};highlight(factions,faction);highlight(types,type);
+        }};highlight(factions,K1ControllerPointerActive() && GetActiveControl()==&factions?
+            factions.m_nSelectedIndex:faction);highlight(types,type);
     }
     explicit K1SandboxPanel(CSWGuiManager* manager):CSWGuiPanel(manager),browser(SandboxBrowser()) {
         wasActive=K1EngageEngaged();wasPaused=g_pAppManager->m_pServerExoApp->GetPauseState(2)!=0;
@@ -188,7 +193,7 @@ public:
         for(int i:{CombatLeft,CombatRight}){buttons[i].m_tail.bVisible=chosen && stanceVisible;buttons[i].SetEnabled(chosen && stanceSelectable);}
         const char* colors[]={"Native","Blue","Red","Green","Yellow","Purple"};
         const char* combats[]={"Yellow","Red","Blue","Purple","Attack","Rapid Shot","Power Blast","Sniper Shot","Auto","Auto"};
-        colorLabel.m_text.m_params.SetText(CExoString((std::string("Saber colour: ")+colors[saberColor]).c_str()));
+        colorLabel.m_text.m_params.SetText(CExoString((std::string("Saber Color: ")+colors[saberColor]).c_str()));
         combatLabel.m_text.m_params.SetText(CExoString((std::string("Stance: ")+(rangedStance?combats[combatStance]:staffStance?"Double-blade":dualStance?(hasSaber?"Dual Sabers":"Dual weapons"):combats[combatStance])).c_str()));
         preview.view.friendly=friendly;
         for(int i:{StanceLeft,StanceRight,AppearanceLeft,AppearanceRight,Team,Spawn}){buttons[i].m_tail.bVisible=chosen;buttons[i].SetEnabled(chosen);}
@@ -212,7 +217,8 @@ public:
     void OnSelection(CSWGuiControl* control) {
         // Mouse-down can notify the old selection before mouse-up chooses the
         // new row. Ignore unchanged selections rather than resetting details.
-        if(control==&factions && factions.m_nSelectedIndex>=0 && factions.m_nSelectedIndex!=faction)SelectFaction(factions.m_nSelectedIndex);
+        if(control==&factions && !K1ControllerPointerActive() && factions.m_nSelectedIndex>=0 &&
+           factions.m_nSelectedIndex!=faction)SelectFaction(factions.m_nSelectedIndex);
         if(control==&types && types.m_nSelectedIndex>=0 && types.m_nSelectedIndex!=type)SelectType(types.m_nSelectedIndex);
     }
     void Click(CSWGuiControl* control){
@@ -237,10 +243,81 @@ public:
         }
         if(control==&buttons[Ai])SandboxSetAi(!sandboxAi);
         if(control==&buttons[TargetPlayer])SandboxSetTargetPlayer(!sandboxTargetPlayer);
+        if((control==&buttons[Ai] || control==&buttons[TargetPlayer]) &&
+           std::getenv("K1_CONTROLLER_TEST"))
+            fprintf(stderr,"K1_CONTROLLER sandbox_toggle option=%s ai=%d target=%d\n",
+                control==&buttons[Ai]?"ai":"target",sandboxAi,sandboxTargetPlayer);
         if(t && control==&buttons[Spawn]){CExoString message;SandboxSpawn(t->group<0?variant:0,friendly,message,t->group,t->variants[variant].source>=0?t->variants[variant].source:t->variants[variant].looks[look],true,AppearanceEntry(),saberColor,combatStance);status.m_text.m_params.SetText(message);}
         Refresh();
     }
-    void HandleInputEvent(int type,int value) override {if((type==INPUTEVENT_GUI_B || type==INPUTEVENT_KEY_ESCAPE || type==INPUTEVENT_GUI) && value){SetToBeDeleted(1);return;}CSWGuiPanel::HandleInputEvent(type,value);}
+    bool NavigateDetails(CSWGuiControl* focus,int event) {
+        const Action rows[][2]={{StanceLeft,StanceRight},{ColorLeft,ColorRight},
+            {CombatLeft,CombatRight},{AppearanceLeft,AppearanceRight},{Team,Team},{Spawn,Spawn}};
+        const int count=sizeof(rows)/sizeof(rows[0]);
+        const bool vertical=event==INPUTEVENT_GUI_DPAD_UP || event==INPUTEVENT_GUI_DPAD_DOWN;
+        const bool horizontal=event==INPUTEVENT_GUI_DPAD_LEFT || event==INPUTEVENT_GUI_DPAD_RIGHT;
+        if(!vertical && !horizontal) return false;
+        int row=-1;
+        for(int i=0;i<count;++i)
+            if(focus==&buttons[rows[i][0]] || focus==&buttons[rows[i][1]]) row=i;
+        if(row<0) return false;
+        if(horizontal && rows[row][0]!=rows[row][1])
+            detailRight=event==INPUTEVENT_GUI_DPAD_RIGHT;
+        const int direction=event==INPUTEVENT_GUI_DPAD_DOWN?1:-1;
+        for(int i=0;i<count;++i) {
+            if(vertical) row=(row+direction+count)%count;
+            auto& next=buttons[rows[row][detailRight?1:0]];
+            if(next.m_tail.bEnabled && next.m_tail.bVisible) {
+                SetActiveControl(&next,1);
+                if(std::getenv("K1_CONTROLLER_TEST"))
+                    fprintf(stderr,"K1_CONTROLLER sandbox_detail row=%d right=%d\n",row,detailRight);
+                break;
+            }
+            if(!vertical) break;
+        }
+        return true;
+    }
+    void HandleInputEvent(int event,int value) override {
+        auto* focus=GetActiveControl();
+        if(value && K1ControllerPointerActive()) {
+            if(event==INPUTEVENT_GUI_LEFT_SHOULDER || event==INPUTEVENT_GUI_RIGHT_SHOULDER) {
+                if(focus==&factions || focus==&types) optionsReturn=focus;
+                SetActiveControl(&buttons[event==INPUTEVENT_GUI_LEFT_SHOULDER?Ai:TargetPlayer],1);
+                return;
+            }
+            if(event==INPUTEVENT_GUI_A && focus==&factions && factions.m_aControls.m_count>0) {
+                const int index=std::max(0,int(factions.m_nSelectedIndex));
+                if(index!=faction) SelectFaction(index);
+                if(types.m_aControls.m_count>0) {
+                    if(type<0) SelectType(0);
+                    SetActiveControl(&types,1);
+                }
+                return;
+            }
+            if(event==INPUTEVENT_GUI_A && focus==&types && types.m_aControls.m_count>0) {
+                const int index=std::max(0,int(types.m_nSelectedIndex));
+                if(index!=type) SelectType(index);
+                optionsReturn=&types;
+                SetActiveControl(&buttons[Spawn],1);
+                return;
+            }
+            if(event==INPUTEVENT_GUI_B && focus!=&factions) {
+                SetActiveControl(focus==&types?&factions:optionsReturn,1);
+                return;
+            }
+            if(NavigateDetails(focus,event)) return;
+        }
+        if(value && (event==INPUTEVENT_GUI_B || event==INPUTEVENT_KEY_ESCAPE ||
+           event==INPUTEVENT_GUI || event==INPUTEVENT_GUI_START)) {
+            SetToBeDeleted(1);
+            return;
+        }
+        CSWGuiPanel::HandleInputEvent(event,value);
+    }
+    void Update(float delta) override {
+        CSWGuiPanel::Update(delta);
+        padScroll.Update(*this,factions,types);
+    }
     void Draw(float delta) override {
         HighlightSelections();
         CSWGuiPanel::Draw(delta);
@@ -283,6 +360,10 @@ public:
         if(FILE* f=fopen(name,"wb")){fprintf(f,"P6\n%d %d\n255\n",width,height);fwrite(rgb.data(),1,rgb.size(),f);fclose(f);fprintf(stderr,"K1_SANDBOX_RENDER_CAPTURE file=%s size=%d,%d\n",name,width,height);}
     }
     bool captured=false;
+    void OnPanelAdded() override {
+        g_pAppManager->m_pClientExoApp->SetInputClass(INPUTCLASS_GUI,1);
+        CSWGuiPanel::OnPanelAdded();
+    }
     void OnPanelRemoved() override;
     ~K1SandboxPanel() override;
 };
@@ -379,6 +460,8 @@ void K1SandboxPanel::OnPanelRemoved(){
     memory.factionTop=factions.m_nTopRow;memory.typeTop=types.m_nTopRow;memory.status=status.m_text.m_params.m_sText;
     memory.focus=GetActiveControl()==&types?1:0;
     for(int i=0;i<Count;++i)if(GetActiveControl()==&buttons[i])memory.focus=i+2;
+    auto* app=g_pAppManager->m_pClientExoApp;
+    if(app->GetInputClass()==INPUTCLASS_GUI) app->SetInputClass(INPUTCLASS_GAME,1);
     CSWGuiPanel::OnPanelRemoved();sandboxMenuOpen=false;
     if(sandboxReady && sandboxArea==areaId && K1EngageArenaLoadoutActive()){sandboxResume=wasActive;sandboxRestorePause=wasPaused?1:0;}
 }

@@ -13,6 +13,10 @@
 #include "Vector.h"
 #if KOTOR1
 #include "port/k1gui.h"
+#if defined(_WIN32) && defined(K2_HOST_BUILD)
+#include "exolocstringinternal.h"
+#include "exotlktable.h"
+#endif
 #endif
 
 float CAurGUIImage::cm_fAlpha = 1.0f;
@@ -1051,9 +1055,16 @@ void CAurGUIStringInternal::Draw(float fAlpha)
     }
 
 #ifdef K2_QOL_CONTROLLER
-    K1QolGlyphAtlas(m_spFontTexture.m_pObject, 16)->Bind();
+#if defined(_WIN32) && defined(K2_HOST_BUILD)
+    const bool useEnglishFontTreatment = g_pTlkTable && g_pTlkTable->GetLanguageVersion() == 0;
+#else
+    const bool useEnglishFontTreatment = true;
+#endif
+    (useEnglishFontTreatment ? K1QolGlyphAtlas(m_spFontTexture.m_pObject, 16)
+                             : m_spFontTexture.m_pObject)->Bind();
     if (m_spFontTextureD2.m_pObject != 0)
-        K1QolGlyphAtlas(m_spFontTextureD2.m_pObject, 32)->Bind();
+        (useEnglishFontTreatment ? K1QolGlyphAtlas(m_spFontTextureD2.m_pObject, 32)
+                                 : m_spFontTextureD2.m_pObject)->Bind();
 #else
     m_spFontTexture.m_pObject->Bind();
     if (m_spFontTextureD2.m_pObject != 0)
@@ -1061,9 +1072,11 @@ void CAurGUIStringInternal::Draw(float fAlpha)
 #endif
 
 #if defined(_WIN32) && defined(K2_HOST_BUILD)
-    bool sharpenGlyphs = true;
-    int previousGlyphProgram = k1host_begin_glyph_draw();
+    const bool allowSharpening = g_pTlkTable && g_pTlkTable->GetLanguageVersion() == 0;
+    bool sharpenGlyphs = allowSharpening;
+    int previousGlyphProgram = sharpenGlyphs ? k1host_begin_glyph_draw() : 0;
     const auto selectGlyphShader = [&](bool sharpen) {
+        sharpen = sharpen && allowSharpening;
         if (sharpenGlyphs == sharpen)
             return;
         ASLgl::glEnd();

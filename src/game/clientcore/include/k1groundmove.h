@@ -19,11 +19,14 @@ struct K1GroundMove {
         float length=std::sqrt(forward*forward+right*right);
         float maximum=std::max(std::fabs(forward),std::fabs(right));
         float wishSpeed=cap*maximum,wx=0,wy=0;
+        // Keep friction proportional to the requested speed when KotOR's
+        // walk rate or partial stick input is below JKA's stop speed.
+        const float stopSpeed=wishSpeed>0.f?std::min(100.f*UnitScale,wishSpeed):100.f*UnitScale;
         if(length>0) {wx=(std::cos(yaw)*forward+std::sin(yaw)*right)/length;wy=(std::sin(yaw)*forward-std::cos(yaw)*right)/length;}
         for(int i=0;i<count;++i) {
             float speed=Speed();
-            if(speed<UnitScale) Clear();
-            else {float next=std::max(0.f,speed-std::max(speed,100.f*UnitScale)*6.f*h);x*=next/speed;y*=next/speed;}
+            if(speed==0.f || (wishSpeed==0.f && speed<UnitScale)) Clear();
+            else {float next=std::max(0.f,speed-std::max(speed,stopSpeed)*6.f*h);x*=next/speed;y*=next/speed;}
             float add=wishSpeed-(x*wx+y*wy);
             if(add>0) {float amount=std::min(add,12.f*h*wishSpeed);x+=amount*wx;y+=amount*wy;}
             const float actual=Speed();

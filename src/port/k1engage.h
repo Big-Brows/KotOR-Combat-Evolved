@@ -9,6 +9,7 @@ class CSWGuiScene;
 struct CCAppearanceInfo;
 bool K1EngageSandboxAppearance(CSWCCreature* actor,CCAppearanceInfo* appearance);
 bool K1EngageCloseSandboxMenu();
+void K1EngageRequestSandboxMenu();
 void K1EngageReleaseHeldInput();
 // Sandbox-only, directional target policy; does not change saved factions.
 bool K1EngageSandboxBlocksPlayerTarget(unsigned long long attacker,unsigned long long target);
@@ -108,6 +109,22 @@ void K1EngageKey(int scancode, bool down);
 void K1EngageCycleStance();
 bool K1EngageRangedGait(const CSWCCreature* actor);
 bool K1EngageLook(int dx, int dy);
+void K1EngageControllerAxes(float forward,float right,float lookX,float lookY,
+                           float seconds,bool lock,unsigned long long target);
+void K1EngageControllerGuard(bool held);
+bool K1EngageControllerAttack(bool held);
+bool K1ControllerWalk();
+bool K1ControllerCombatInput();
+bool K1ControllerAbilityInput();
+bool K1ControllerHudNavigation();
+bool K1ControllerPointerActive();
+enum K1ControllerButton : unsigned {
+    K1PadConfirm=0x1, K1PadCancel=0x2, K1PadQueueAbility=0x4, K1PadParty=0x8,
+    K1PadGuard=0x40, K1PadAttack=0x80,
+    K1PadUp=0x100, K1PadDown=0x200, K1PadLeft=0x400, K1PadRight=0x800,
+    K1PadWalk=0x200000, K1PadSlowTime=0x400000,
+    K1PadView=0x100000,
+};
 bool K1EngageControl(CSWPlayerControl* control, float delta);
 bool K1EngageCamera(CSWCameraOnAStick* camera);
 bool K1EngageSuppressEdgeCamera(int edgeX,int edgeY,bool validPointer);

@@ -1,4 +1,5 @@
 #pragma once
+#include "k1sandboxpadscroll.h"
 
 #include "k1sandboxmodule.h"
 #include "nwscreature.h"
@@ -285,6 +286,37 @@ public:
 
     void HandleInputEvent(int action, int value) override
     {
+        auto* focus=GetActiveControl();
+        if(value && K1ControllerPointerActive()) {
+            if(action==INPUTEVENT_GUI_LEFT_SHOULDER || action==INPUTEVENT_GUI_RIGHT_SHOULDER) {
+                const Action footer[]={Back,Less,More,Deposit};
+                const int step=action==INPUTEVENT_GUI_RIGHT_SHOULDER?1:-1;
+                int index=step>0?3:0;
+                for(int i=0;i<4;++i) if(focus==&m_buttons[footer[i]]) index=i;
+                if(focus==&m_categories || focus==&m_itemList) m_footerReturn=focus;
+                do {index=(index+step+4)%4;} while(!m_buttons[footer[index]].m_tail.bEnabled);
+                SetActiveControl(&m_buttons[footer[index]],1);
+                return;
+            }
+            if(action==INPUTEVENT_GUI_A && focus==&m_categories) {
+                if(m_categories.m_nSelectedIndex>=0 && m_categories.m_nSelectedIndex!=m_category) {
+                    m_category=m_categories.m_nSelectedIndex;
+                    SelectCategory();
+                }
+                if(!m_choices.empty()) SetActiveControl(&m_itemList,1);
+                return;
+            }
+            if(action==INPUTEVENT_GUI_A && focus==&m_itemList && !m_choices.empty()) {
+                SelectRow(&m_itemList);
+                m_footerReturn=&m_itemList;
+                SetActiveControl(&m_buttons[Deposit],1);
+                return;
+            }
+            if(action==INPUTEVENT_GUI_B && focus!=&m_categories) {
+                SetActiveControl(focus==&m_itemList?&m_categories:m_footerReturn,1);
+                return;
+            }
+        }
         if (value && (action == INPUTEVENT_GUI_B || action == INPUTEVENT_GUI_BACK)) {
             SetToBeDeleted(1);
             return;
@@ -292,11 +324,18 @@ public:
         CSWGuiPanel::HandleInputEvent(action, value);
     }
 
+    void Update(float delta) override {
+        CSWGuiPanel::Update(delta);
+        m_padScroll.Update(*this,m_categories,m_itemList);
+    }
+
 private:
     enum Action { Less, More, Deposit, Back, Count };
     CSWGuiButton m_style, m_buttons[Count];
     CSWGuiLabel m_title, m_quantityLabel, m_status;
     CSWGuiListBox m_categories, m_itemList;
+    K1SandboxPadScroll m_padScroll;
+    CSWGuiControl* m_footerReturn=&m_itemList;
     std::vector<DuneItem> m_items;
     std::vector<const DuneItem*> m_choices;
     unsigned long long m_chest;
@@ -340,7 +379,7 @@ private:
 
     void SelectRow(CSWGuiControl* control)
     {
-        if (control == &m_categories && m_categories.m_nSelectedIndex >= 0 &&
+        if (control == &m_categories && !K1ControllerPointerActive() && m_categories.m_nSelectedIndex >= 0 &&
             m_categories.m_nSelectedIndex != m_category) {
             m_category = m_categories.m_nSelectedIndex;
             SelectCategory();
@@ -369,6 +408,7 @@ private:
             m_quantity = std::max(1, std::min(99, m_quantity + (control == &m_buttons[More] ? 1 : -1)));
             Refresh();
         } else if (control == &m_buttons[Deposit] && !m_choices.empty()) {
+            SelectRow(&m_itemList);
             auto* chest = g_pAppManager->m_pServerExoApp->GetPlaceableByGameObjectID(m_chest);
             const int added = chest && chest->m_pItemRepository
                 ? StockDuneChest(*chest, m_choices[m_selected]->ref, m_quantity) : 0;
@@ -701,6 +741,10 @@ void K1SandboxProbeDune()
     }
     if (!console || !chest)
         return;
+    if (std::getenv("K1_CONTROLLER_LOOT_TEST")) {
+        chest->OpenInventory(player->m_objectId,0);
+        return;
+    }
     if (std::getenv("K1_SANDBOX_DUNE_BENCH_PROBE")) {
         const auto bench = module->FindObjectByTagOrdinal(CExoString(DuneBenchTag), 0);
         const auto* station = server->GetPlaceableByGameObjectID(bench);

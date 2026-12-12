@@ -1,5 +1,45 @@
 // Opt-in owned-data wearable/controller probe. Uses native equipment and
 // appearance replication; no saves or original-install writes.
+void SharedArmorAnimationProbe() {
+    static bool tested=false;
+    if(tested)return;
+    tested=true;
+    CSWCAnimBase owner;
+    constexpr auto resource="k1a02c9ce0bbfb8";
+    const bool loaded=owner.LoadModel(CResRef(resource),CSWCAnimBase::ANIM_MODEL_BODY)!=0;
+    auto* body=loaded?owner.GetModel(CSWCAnimBase::ANIM_MODEL_BODY):nullptr;
+    if(!body || !body->m_pModel || _stricmp(body->m_pModel->m_szName,resource)) {
+        fprintf(stderr,"K1_SHARED_ARMOR_FAIL model\n");return;
+    }
+    FILE* poses=fopen("shared-armor-poses.tsv","w");
+    if(!poses){fprintf(stderr,"K1_SHARED_ARMOR_FAIL output\n");return;}
+    body->m_bAlwaysRendering=true;
+    body->EnableForceAnimations();
+    bool ok=true;
+    for(const char* name:{"j_idle","j_guard","j_walk","j_run","j_backrun","s_top","s_lr","s_rl"}) {
+        for(float fraction:{.1f,.5f,.9f}) {
+            body->PlayAnimation(nullptr,1,0,0);
+            body->Reset();
+            auto* clip=const_cast<char*>(name);
+            float time=0,length=0;
+            if(!body->PlayAnimation(clip,0,AnimRun::kAnimNoBlendIn,0) ||
+               !body->GetAnimation(clip,&time,&length)) {ok=false;break;}
+            body->SetAnimationTime(clip,fraction*length);
+            body->m_nLastAnimateTick=-1;
+            body->Animate(.000001f);
+            auto record=[&](auto&& self,Part* part)->void {
+                Vector p;Quaternion q;part->GetWorld(p,q);
+                fprintf(poses,"%s\t%.3f\t%.9g\t%s\t%.9g\t%.9g\t%.9g\t%.9g\t%.9g\t%.9g\t%.9g\n",
+                    name,fraction,length,part->m_pNode->TranslateNodeName(),p.x,p.y,p.z,q.w,q.x,q.y,q.z);
+                for(int i=0;i<part->m_nChildren;++i)self(self,part->m_paChildren[i]);
+            };
+            record(record,body->m_pPart);
+        }
+    }
+    fclose(poses);
+    fprintf(stderr,"K1_SHARED_ARMOR_%s supermodel=%s\n",ok?"PASS":"FAIL",body->m_pModel->m_szSuperModelName);
+}
+
 struct ArmorProbeCase {std::string native,item;int appearance=0,variant=0,disguise=0,sex=0;};
 bool ArmorProbeRestorePose(CSWCCreature* actor,const char* resource) {
     auto* body=actor->GetModel(CSWCAnimBase::ANIM_MODEL_BODY,1);CSWCAnimBase reference;

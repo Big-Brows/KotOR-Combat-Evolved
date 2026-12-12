@@ -443,6 +443,7 @@ enum StrRef {
     STRREF_BALANCED                                  = 42145,  // "Balanced: +2/+0 vs. two-weapon..."
     STRREF_FMT_ATTACK_BREAKDOWN                      = 42146,  // "Attack Breakdown: <CUSTOM0> <C..."
     STRREF_FMT_THREAT_BREAKDOWN                      = 42148,  // "Threat Breakdown: Roll <CUSTOM..."
+    STRREF_K1_DEFENSE_DESCRIPTION                    = 38034,
     STRREF_FMT_DEFENSE_BREAKDOWN                     = 42149,  // "Defense Breakdown: <CUSTOM0> =..."
     STRREF_FMT_DAMAGE_BREAKDOWN                      = 42150,  // "Damage Breakdown: <CUSTOM0> =..."
     STRREF_FMT_STRENGTH_MOD                          = 42154,  // "+ strength mod <CUSTOM0>"

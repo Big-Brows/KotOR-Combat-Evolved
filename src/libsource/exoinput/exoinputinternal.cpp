@@ -1579,6 +1579,9 @@ extern unsigned int pressedGamepadButtonsThisFrame;
 extern char g_GamePauseNeeded;
 
 #if KOTOR1
+#if defined(K2_UI_PC) && defined(K2_HOST_BUILD)
+#include "port/k1engage.h"
+#endif
 // The K1 port's pad buttons, SDL_main's bits in pressedGamepadButtons (src/port/Mac/MacMain.cpp).
 enum GamepadButton {
     GAMEPAD_A = 0x1,
@@ -2112,6 +2115,9 @@ CExoArrayList<CExoInputEvent> CExoInputInternal::GetEvents(int& nCount, int nInp
                 int aKeys[6] = { -1, -1, -1, -1, -1, -1 };
                 switch (nBit) {
                 case GAMEPAD_A:
+#if defined(K2_UI_PC) && defined(K2_HOST_BUILD)
+                    if(K1ControllerCombatInput() || K1ControllerHudNavigation()) break;
+#endif
                     if (bPressed) {
                         aKeys[0] = INPUTEVENT_GUI_A;
                         aKeys[3] = INPUTEVENT_GUI_A;
@@ -2201,13 +2207,28 @@ CExoArrayList<CExoInputEvent> CExoInputInternal::GetEvents(int& nCount, int nInp
                     }
                     break;
                 case GAMEPAD_LT:
+#if defined(K2_UI_PC) && defined(K2_HOST_BUILD)
+                    if(K1ControllerCombatInput()) break;
+#endif
                     if (bPressed)
                         aKeys[2] = INPUTEVENT_FLOURISH;
                     break;
                 case GAMEPAD_RT:
+#if defined(K2_UI_PC) && defined(K2_HOST_BUILD)
+                    if(K1ControllerCombatInput()) break;
+#endif
                     if (bPressed)
                         aKeys[2] = INPUTEVENT_CHANGE_CHARACTER;
                     break;
+#if defined(K2_UI_PC) && defined(K2_HOST_BUILD)
+                case GAMEPAD_START:
+                    if(bPressed) {
+                        aKeys[0]=INPUTEVENT_GUI_START;
+                        aKeys[2]=INPUTEVENT_GUI;
+                        aKeys[4]=INPUTEVENT_PAUSE_MINIGAME;
+                    }
+                    break;
+#endif
 #endif
                 case GAMEPAD_UP:
                     if (bPressed) {

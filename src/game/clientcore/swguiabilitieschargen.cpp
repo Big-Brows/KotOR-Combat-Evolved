@@ -459,8 +459,17 @@ void CSWGuiAbilitiesCharGen::OnPanelAdded()
 // Routes buttons and arrows: A accepts, B cancels, Y recommends, the triggers step the hovered
 // row, page up/down scrolls the description. Everything else, including every button release,
 // falls through to the base panel.
+#if KOTOR1 && defined(K2_UI_PC)
+#include "k1levelupfooter.h"
+#endif
 void CSWGuiAbilitiesCharGen::HandleInputEvent(int nEvent, int nArg)
 {
+#if KOTOR1 && defined(K2_UI_PC)
+    bool footerConfirm=false;
+    if(nArg && (m_nMode != 0) &&
+       K1LevelUpFooter(*this,m_btnRecommended,m_btnBack,m_btnAccept,nEvent,footerConfirm))
+        return;
+#endif
     if (nArg != 0)
     {
         switch (nEvent)
@@ -527,6 +536,9 @@ void CSWGuiAbilitiesCharGen::HandleInputEvent(int nEvent, int nArg)
         }
     }
 
+#if KOTOR1 && defined(K2_UI_PC)
+    if(footerConfirm) return;
+#endif
     CSWGuiPanel::HandleInputEvent(nEvent, nArg);
 }
 

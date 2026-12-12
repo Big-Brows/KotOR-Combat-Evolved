@@ -1,0 +1,65 @@
+name: KotOR CE native build review
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04, platform: linux, arch: x86_64}
+          - {runner: ubuntu-24.04-arm, platform: linux, arch: arm64}
+          - {runner: macos-15-intel, platform: macos, arch: x86_64}
+          - {runner: macos-15, platform: macos, arch: arm64}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install build and setup-test dependencies
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update
+            sudo apt-get install -y clang lld llvm libc++-dev libc++abi-dev libsdl2-dev libfreetype-dev libgl-dev libglu1-mesa-dev zlib1g-dev ninja-build librsvg2-bin xdelta3
+          else
+            brew install cmake ninja sdl2-compat freetype llvm librsvg xdelta
+          fi
+      - name: Verify portable asset setup with synthetic data
+        run: python3 platforms/tools/test-native-ce-setup.py
+      - name: Build native K1 engine
+        run: |
+          cmake --preset k1-host-pc -DCMAKE_BUILD_TYPE=Release
+          cmake --build --preset k1-host-pc --parallel 2
+      - name: Stage engine for review
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p review/bin review/licenses
+          cp "platforms/out/k1-host-pc/$PLATFORM/k1" review/bin/k1
+          file review/bin/k1 | tee review/architecture.txt
+          grep -E "$ARCH|$(if [[ "$ARCH" == arm64 ]]; then echo aarch64; else echo x86-64; fi)" review/architecture.txt
+          cp platforms/tools/setup-native-ce.py review/
+          cp platforms/tools/KotOR-CE-native.sh review/KotOR-CE
+          chmod +x review/KotOR-CE
+          cp LICENSE review/licenses/K12.txt
+          cp third_party/openjk/COPYING review/licenses/OpenJK.txt
+          cp platforms/video/k2bink/LICENSE.unbikit.md review/licenses/k2bink.md
+          cp platforms/third_party/miniaudio/LICENSE review/licenses/miniaudio.txt
+          if [[ "$PLATFORM" == linux ]]; then
+            ldd review/bin/k1 > review/runtime-dependencies.txt
+          else
+            otool -L review/bin/k1 > review/runtime-dependencies.txt
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KotOR-CE-v1.1.0-engine-review-${{ matrix.platform }}-${{ matrix.arch }}
+          path: review/
+          if-no-files-found: error

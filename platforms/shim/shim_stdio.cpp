@@ -28,6 +28,8 @@
 #include <vector>
 #if defined(_WIN32) && defined(K2P_LAZY_MODELS)
 #include "../windows/lazy_model.h"
+#elif defined(K2P_NATIVE_LAZY_MODELS)
+FILE* K1OpenNativeModel(FILE* input);
 #endif
 
 namespace {
@@ -205,11 +207,15 @@ SDL_RWops* SDL_RWFromFile(const char* pszFile, const char* pszMode)
     static auto real = Real<SDL_RWops* (*)(const char*, const char*)>("SDL_RWFromFile");
     if (pszFile && pszMode)
         if (FILE* fp = fopen(pszFile, pszMode)) {
-#if defined(_WIN32) && defined(K2P_LAZY_MODELS)
+#if (defined(_WIN32) && defined(K2P_LAZY_MODELS)) || defined(K2P_NATIVE_LAZY_MODELS)
             size_t n = strlen(pszFile);
             if (!IsWrite(pszMode) && n >= 4 &&
                 (!strcasecmp(pszFile+n-4, ".mdl") || !strcasecmp(pszFile+n-4, ".mdx"))) {
+#ifdef K2P_NATIVE_LAZY_MODELS
+                fp = K1OpenNativeModel(fp);
+#else
                 fp = k1_lazy_model_open(fp, HostPath(pszFile));
+#endif
                 if (!fp) return nullptr; // Never hand an invalid descriptor to the model parser.
             }
 #endif

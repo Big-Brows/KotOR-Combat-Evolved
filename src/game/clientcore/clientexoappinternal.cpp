@@ -3769,6 +3769,34 @@ void CClientExoAppInternal::SetEventDescriptions()
 
     CExoIni   ini;
 #ifdef K2_UI_PC
+    CExoString walkBinding;
+    const CExoString keymapIni("swkotor.ini"), keymapSection("Keymapping");
+    const CExoString walkAction = CExoString("Action") + CExoString(INPUTEVENT_WALK_MODIFY);
+    const CExoString alternateAction = CExoString("Action") + CExoString(INPUTEVENT_ALTERNATE_ACTIONS);
+    const bool hasWalkBinding = ini.ReadIniEntry(walkBinding, keymapIni, keymapSection, CExoString("Walk"));
+    if (!hasWalkBinding) {
+        CExoString alternateBinding;
+        if (ini.ReadIniEntry(walkBinding, keymapIni, keymapSection, walkAction) &&
+            walkBinding.AsINT() == CExoInput::KEYBOARD_B &&
+            ini.ReadIniEntry(alternateBinding, keymapIni, keymapSection, alternateAction) &&
+            alternateBinding.AsINT() == CExoInput::KEYBOARD_LEFTSHIFT) {
+            // Earlier profiles stored B for the legacy walk row and Shift for alternate actions.
+            walkBinding = CExoString(CExoInput::KEYBOARD_LEFTSHIFT);
+            ini.WriteIniEntry(CExoString(CExoInput::KEYBOARD_B), keymapIni, keymapSection, alternateAction);
+        }
+    }
+    int walkKey = CExoInput::KEYBOARD_LEFTSHIFT;
+    if (!walkBinding.IsEmpty()) {
+        const int savedKey = walkBinding.AsINT();
+        if (savedKey == 0 || (savedKey >= CExoInput::KEYBOARD_START && savedKey <= INPUTCONTROL_LAST))
+            walkKey = savedKey;
+    }
+    if (!hasWalkBinding)
+        ini.WriteIniEntry(CExoString(walkKey), keymapIni, keymapSection, CExoString("Walk"));
+    g_pExoInput->CreateNewEvent(INPUTEVENT_WALK_MODIFY, INPUTKIND_STATE,
+                               CExoInput::INPUTDEVICE_KEYBOARD, walkKey, INPUTCONTROL_NONE);
+    g_pExoInput->AddEvent(INPUTEVENT_WALK_MODIFY, INPUTCLASS_GAME);
+
     CExoString stanceBinding;
     int stanceKey = STANCE_BINDING_MIDDLE_MOUSE;
     if (ini.ReadIniEntry(stanceBinding, CExoString("swkotor.ini"), CExoString("Keymapping"),
@@ -3814,6 +3842,9 @@ void CClientExoAppInternal::SetEventDescriptions()
     }
 
     for (int i = INPUTEVENT_KEYMAP_FIRST; i < INPUTEVENT_KEYMAP_END; i++) {
+#if KOTOR1 && defined(K2_UI_PC)
+        if (i == INPUTEVENT_WALK_MODIFY) continue;
+#endif
         row = CExoString("Action") + CExoString(i);
 
         C2DA* pkm = g_pRules->m_p2DArrays->m_pKeymap;
@@ -7244,7 +7275,16 @@ int CClientExoAppInternal::StartServices(int a, const CExoString& b, const CExoS
         default:                    pszDialog = "HD0:DIALOG";   break;
     }
     sDialogFile = g_pExoResMan->CacheResource(CExoString(pszDialog), RESTYPE_TLK);
-    g_pTlkTable->OpenFile(sDialogFile);
+    const int dialogOpened = g_pTlkTable->OpenFile(sDialogFile);
+#if defined(_WIN32) && defined(K2_HOST_BUILD) && defined(K2_UI_PC)
+    if (profile && dialogOpened == 1 && g_pTlkTable->GetLanguageVersion() == 0) {
+        g_pExoBase->m_pAliasList->Add(CExoString("K1ENFONTS"),
+            CExoString(profile) + CExoString("\\english-fonts"));
+        g_pExoResMan->AddResourceDirectory(CExoString("K1ENFONTS:"));
+    }
+#else
+    (void)dialogOpened;
+#endif
 
     AddDownloadedResources();
     m_pNetLayer->Initialize(reinterpret_cast<CBaseExoApp*>(g_pAppManager->m_pClientExoApp));

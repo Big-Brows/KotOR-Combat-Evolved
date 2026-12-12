@@ -143,7 +143,7 @@ def text_report(report):
         'ALL level, HP, Force, feat and other native combat-stat differences become variants, with no size limit.',
         'Identical stat/feat profiles are appearance choices, not separate middle-menu entries.',
         'Same-count but different native feat sets remain separate variants.' if report['feat_policy'] == 'distinct' else 'Variant grouping follows displayed totals; differing feat sets remain recorded in the source map.',
-        'Saber colours can share a type. Different equipped weapon combinations are separate types.',
+        'Saber colors can share a type. Different equipped weapon combinations are separate types.',
         'Each type lists a shared appearance pool for ALL its variants, as requested.',
         'Originally on: shows which choices existed natively on each variant; sharing the whole pool is proposed.',
         'Carried/backup weapons are recorded but do not split NPC types.',

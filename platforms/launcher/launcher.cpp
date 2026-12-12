@@ -38,16 +38,17 @@ static void Env(const wchar_t* key, const std::wstring& value) {
 static int Run() {
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    bool detect = false, smoke = false, prepare = false, developer = false;
+    bool detect = false, smoke = false, prepare = false, developer = false, noCombatHud = false;
     fs::path game, jka;
     for (int i = 1; i < argc; ++i) {
         if (wcscmp(argv[i], L"--detect") == 0) detect = quiet = true;
         else if (wcscmp(argv[i], L"--smoke") == 0) smoke = quiet = true;
         else if (wcscmp(argv[i], L"--prepare-only") == 0) prepare = quiet = true;
         else if (wcscmp(argv[i], L"--developer") == 0) developer = true;
+        else if (wcscmp(argv[i], L"--no-combat-ui") == 0) noCombatHud = true;
         else if (wcscmp(argv[i], L"--game-dir") == 0 && i + 1 < argc) game = argv[++i];
         else if (wcscmp(argv[i], L"--jka-dir") == 0 && i + 1 < argc) jka = argv[++i];
-        else { LocalFree(argv); return Fail(L"Supported: --detect, --smoke, --prepare-only, --developer, --game-dir PATH, --jka-dir PATH", 2); }
+        else { LocalFree(argv); return Fail(L"Supported: --detect, --smoke, --prepare-only, --developer, --no-combat-ui, --game-dir PATH, --jka-dir PATH", 2); }
     }
     LocalFree(argv);
     wchar_t module[32768];
@@ -135,6 +136,7 @@ static int Run() {
         L"K1_ENGAGE_RED", L"K1_ENGAGE_PURPLE", L"K1_ENGAGE_DISMEMBERMENT", L"K1_ENGAGE_ANATOMICAL_RIG",
         L"K1_ENGAGE_VIEW_PITCH", L"K1_ENGAGE_ARENA", L"K1_ENGAGE_ENEMY_AI", L"K1_ENGAGE_DARK_JEDI", L"K1_ENGAGE_STORY"}) Env(key, L"1");
     Env(L"K1_ENGAGE_NPC_TYPE", L"dark-jedi"); Env(L"K1_WINDOW", L"1280x720");
+    if (noCombatHud) Env(L"K1_NO_COMBAT_UI", L"1");
     Env(L"K2_INPUT", smoke ? L"100:key:40;1200:quit:0" : L"100:key:40");
     if (!smoke && (developer || bundledSandbox)) {
         SetEnvironmentVariableW(L"K1_ENGAGE_ARENA", nullptr);

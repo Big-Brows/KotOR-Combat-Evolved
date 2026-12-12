@@ -14,6 +14,124 @@
 #include "exoresman.h"
 #include "swguimaininterfacepc2.h"
 #include "clientexoapp.h"
+#if KOTOR1 && defined(K2_UI_PC)
+#include "port/k1engage.h"
+#include "strref.h"
+#include <string>
+
+static void ApplyK1CombatDescription(unsigned int strRef, CExoString& text)
+{
+    const char* description = nullptr;
+    const char* suffix = nullptr;
+    switch (strRef) {
+    case STRREF_STRENGTH_DESCRIPTION:
+        description = "Strength increases melee damage. Each point of your Strength modifier also adds 1 poise damage to guarded melee hits and melee clashes. A negative modifier reduces poise damage by the same amount.";
+        break;
+    case STRREF_DEXTERITY_DESCRIPTION:
+        description = "Dexterity improves Defense and blaster accuracy. Each point of your Dexterity modifier reduces blaster spread by 5% while standing, walking, or running. It also reduces the time between poise recovery ticks by 0.01 seconds and shortens poise-break stuns by 0.1 seconds. Negative modifiers reverse these effects.";
+        break;
+    case STRREF_K1_DEFENSE_DESCRIPTION:
+        description = "Defense reduces incoming weapon damage. Damage reduction is 0% at 14 or below, 10% at 15-16, and increases by 5 percentage points for every two Defense thereafter, up to 50% at 31 or higher.";
+        break;
+    case 1152: // Power Attack
+        description = "Trains Yellow stance, a balanced melee style. Soldiers, Scouts, and Scoundrels begin with this feat.";
+        break;
+    case 1142:
+        description = "Increases Yellow stance swing speed by 7.5% over its base rate.";
+        break;
+    case 1252:
+        description = "Increases Yellow stance swing speed by 15% over its base rate.";
+        break;
+    case 1136: // Flurry
+        description = "Unlocks Blue stance, a fast melee style with quick poise recovery.";
+        break;
+    case 1261:
+        description = "Increases Blue stance swing speed by 7.5% over its base rate.";
+        break;
+    case 1177:
+        description = "Increases Blue stance swing speed by 15% over its base rate.";
+        break;
+    case 1133: // Critical Strike
+        description = "Unlocks Red stance, a melee style that deals heavy poise damage against a guard.";
+        break;
+    case 1144:
+        description = "Increases Red stance swing speed by 7.5% over its base rate.";
+        break;
+    case 1251:
+        description = "Increases Red stance swing speed by 15% over its base rate.";
+        break;
+    case 1128: // Two-Weapon Fighting
+        description = "Trains Dual and Double-blade stances. Without this feat, dual melee weapons and double-bladed lightsabers or swords swing at 40% speed. Soldiers begin with this feat.";
+        break;
+    case 1134:
+        description = "Increases Dual and Double-blade stance swing speed by 7.5% over their trained base rates.";
+        break;
+    case 1255:
+        description = "Increases Dual and Double-blade stance swing speed by 15% over their trained base rates.";
+        break;
+    case 41931: // Dueling
+        description = "Gain +1 damage and +1 Defense when using a single one-handed melee weapon or blaster pistol with your off hand empty.";
+        break;
+    case 41932:
+        description = "Gain +2 damage and +2 Defense when using a single one-handed melee weapon or blaster pistol with your off hand empty.";
+        break;
+    case 41933:
+        description = "Gain +3 damage and +3 Defense when using a single one-handed melee weapon or blaster pistol with your off hand empty.";
+        break;
+    case 1156: description = "Gain +1 damage when attacking with blaster pistols."; break;
+    case 1157: description = "Gain +1 damage when attacking with blaster rifles."; break;
+    case 1159: description = "Gain +1 damage when attacking with heavy weapons."; break;
+    case 1160: description = "Gain +1 damage when attacking with lightsabers."; break;
+    case 1161: description = "Gain +1 damage when attacking with melee weapons."; break;
+    case 38655: // Improved Force Jump
+        description = "When a Jedi Guardian uses a standard lightsaber attack against a target more than 10 meters away with a clear line of sight, they automatically leap into range. The opening strike deals +4 damage.";
+        break;
+    case 38656:
+        description = "When a Jedi Guardian uses a standard lightsaber attack against a target more than 10 meters away with a clear line of sight, they automatically leap into range. The opening strike deals +8 damage.";
+        break;
+    case 1154: // Rapid Shot
+        description = "Fires about twice as fast as a standard shot. Blaster spread is 25% wider while standing or walking. Costs 5 ammo per blaster fired.";
+        break;
+    case 1262: description = "Reduces the ammo cost of Rapid Shot to 4 per blaster fired."; break;
+    case 1150: description = "Reduces the ammo cost of Rapid Shot to 2 per blaster fired."; break;
+    case 1153: // Power Blast
+        description = "Hold the attack button to charge a blast, then release to fire. Costs 5 ammo per blaster fired.";
+        break;
+    case 1143: description = "Reduces the ammo cost of Power Blast to 4 per blaster fired."; break;
+    case 1253: description = "Reduces the ammo cost of Power Blast to 2 per blaster fired."; break;
+    case 1155: // Sniper Shot
+        description = "Fires a precise shot with a 1.7-second cooldown. Blaster spread is 35% narrower while standing or walking. The laser sight returns when the next shot is ready. Costs 5 ammo per blaster fired.";
+        break;
+    case 1145: description = "Reduces the ammo cost of Sniper Shot to 4 per blaster fired."; break;
+    case 1189: description = "Reduces the ammo cost of Sniper Shot to 2 per blaster fired."; break;
+    case 1179: // Jedi Defense
+        description = "Guard with a lightsaber to deflect incoming blaster bolts. Deflecting a standard bolt costs 5 poise. Deflecting Power Blast or Sniper Shot costs 10 poise. Jedi classes receive this feat at 1st level.";
+        break;
+    case 1126:
+        description = "Guarded deflections cost 3 poise for a standard bolt or 7 poise against Power Blast and Sniper Shot. With your guard down, you automatically deflect bolts if you have enough Force Points. This costs 5 Force Points for a standard bolt or 10 against either special shot.";
+        break;
+    case 1148:
+        description = "While guarding with a lightsaber, redirect incoming bolts where you aim. Deflections cost 3 poise for a standard bolt or 7 poise against Power Blast and Sniper Shot. Unguarded deflections cost 5 or 10 Force Points, respectively.";
+        break;
+    case 1250: suffix = "While active, this power increases melee swing speed by 5%. Blaster fire rate is unaffected."; break;
+    case 1234: suffix = "While active, this power increases melee swing speed by 10%. Blaster fire rate is unaffected."; break;
+    case 1237: suffix = "While active, this power increases melee swing speed by 15%. Blaster fire rate is unaffected."; break;
+    default: return;
+    }
+    if (suffix) {
+        text = text + CExoString("\n\n") + CExoString(suffix);
+        return;
+    }
+    // Keep the installed feat's prerequisite header above CE's effect text.
+    std::string original(text.CStr());
+    const auto body = original.find_first_of("\r\n");
+    if (original.compare(0, 14, "Prerequisites:") == 0 && body != std::string::npos)
+        original = original.substr(0, body) + "\n\n" + description;
+    else
+        original = description;
+    text = CExoString(original.c_str());
+}
+#endif
 
 const int CTlkTable::CUSTOMTOKEN_RESERVED_END = 9;
 const unsigned char CTlkTable::GENDER_MALE = 0;
@@ -441,6 +559,10 @@ int CTlkTable::Fetch(unsigned int strRef, STR_RES& res, unsigned char gender)
 #endif
 
     int nRet = FetchInternal(strRef, res, 0);
+#if KOTOR1 && defined(K2_UI_PC)
+    if (nRet && GetLanguageVersion() == 0 && K1EngageEnabled())
+        ApplyK1CombatDescription(strRef, res.text);
+#endif
 
     if (m_bShowStringRefs)
         res.text.Format(const_cast<char*>("[%d]%s"), strRef, res.text.CStr());

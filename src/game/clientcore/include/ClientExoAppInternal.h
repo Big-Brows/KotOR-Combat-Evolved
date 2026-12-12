@@ -196,6 +196,7 @@ public:
         MOUSEHIDE_CAMERA_ROTATE = 0x20,
         MOUSEHIDE_REINIT_AURORA = 0x40,
         MOUSEHIDE_EVIL_ENDING = 0x80,
+        MOUSEHIDE_CONTROLLER = 0x100,
         MOUSEHIDE_ALL = 0xffff,
     };
     // Why the game is paused (SetPausedByCombat's mode, SetAutoPaused's level, m_combatPauseMode).

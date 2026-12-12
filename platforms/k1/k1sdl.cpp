@@ -286,15 +286,12 @@ int KeyWatch(void*, SDL_Event* e)
     // Release custom movement/guard as well as the native keyboard state.
     if(e->type==SDL_WINDOWEVENT && e->window.event==SDL_WINDOWEVENT_FOCUS_LOST) {
         K1EngageReleaseHeldInput();
-        K1ModernWalkKey(false);
         K1ModernLateralKey(0, false);
     }
     if (e->type == SDL_MOUSEMOTION)
         K1ModernMouseDelta(e->motion.xrel, e->motion.yrel);
     if ((e->type == SDL_KEYDOWN && !e->key.repeat) || e->type == SDL_KEYUP) {
         K1EngageKey(int(e->key.keysym.scancode), e->type == SDL_KEYDOWN);
-        if (e->key.keysym.scancode == SDL_SCANCODE_LSHIFT || e->key.keysym.scancode == SDL_SCANCODE_RSHIFT)
-            K1ModernWalkKey(e->type == SDL_KEYDOWN);
         if (e->key.keysym.scancode == SDL_SCANCODE_A || e->key.keysym.scancode == SDL_SCANCODE_D)
             K1ModernLateralKey(e->key.keysym.scancode == SDL_SCANCODE_A ? -1 : 1,
                                e->type == SDL_KEYDOWN);

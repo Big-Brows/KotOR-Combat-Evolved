@@ -284,7 +284,6 @@ void CenterModernPointer(CClientExoAppInternal& client)
     }
 }
 std::atomic<int> modernDeltaX{0}, modernDeltaY{0};
-std::atomic<bool> modernWalk{false};
 std::atomic<bool> modernLeft{false}, modernRight{false};
 float modernYaw = 0.f, modernPitch = 0.f;
 int modernCursor = MOUSECURSOR_DEFAULT;
@@ -300,12 +299,33 @@ void K1ModernMouseDelta(int dx, int dy)
     modernDeltaX += dx;
     modernDeltaY += dy;
 }
-void K1ModernWalkKey(bool held) { modernWalk = held; }
 namespace {
 bool walkLatched = false;
+bool padWalkLatched = false;
+bool padCombatInput = false;
+bool padAbilityInput = false;
+bool padHudNavigation = false;
+bool padExploreCamera = false;
+}
+#ifdef K2_HOST_BUILD
+extern bool k1ControllerPointer;
+extern unsigned int pressedGamepadButtons,pressedGamepadButtonsThisFrame;
+extern float ios_gamepad_analog0Y,ios_gamepad_analog1X,ios_gamepad_analog1Y;
+#endif
+bool K1ControllerWalk() { return padWalkLatched; }
+bool K1ControllerCombatInput() { return padCombatInput; }
+bool K1ControllerAbilityInput() { return padAbilityInput; }
+bool K1ControllerHudNavigation() { return padHudNavigation; }
+bool K1ControllerPointerActive() {
+#ifdef K2_HOST_BUILD
+    return k1ControllerPointer;
+#else
+    return false;
+#endif
 }
 bool K1ToggleWalkActive() { return k1qol_toggle_walk() && walkLatched; }
-bool K1ModernWalkHeld() { return k1qol_toggle_walk() ? walkLatched : modernWalk.load(); }
+bool K1ModernWalkHeld() { return k1qol_toggle_walk() ? walkLatched :
+        g_pExoInput->PollInput(INPUTEVENT_WALK_MODIFY, INPUTCLASS_GAME) != 0.f; }
 void K1ModernLateralKey(int direction, bool held)
 {
     if (direction <= 0)
@@ -316,7 +336,7 @@ void K1ModernLateralKey(int direction, bool held)
 
 bool K1ModernCamera(CSWCameraOnAStick* camera)
 {
-    if (!modernExploring || !camera->m_pTargetObject.m_pObject || !camera->m_pOwner->GetScene())
+    if ((!modernExploring && !padExploreCamera) || !camera->m_pTargetObject.m_pObject || !camera->m_pOwner->GetScene())
         return false;
     constexpr float halfPi = 1.57079632679f;
     const Quaternion orbit = Quaternion(Vector(0, 0, 1), modernYaw - halfPi) *
@@ -542,6 +562,108 @@ void CClientExoAppInternal::ProcessInput(float fDelta)
 #if KOTOR1 && defined(K2_UI_PC)
     const int modernDX = modernDeltaX.exchange(0);
     const int modernDY = modernDeltaY.exchange(0);
+#ifdef K2_HOST_BUILD
+    {
+        auto* gui=m_pInGameGui;
+        const bool gameplay=GetModule() && !GetModule()->GetMiniGame() &&
+            m_inputClass==INPUTCLASS_GAME && !m_bAreaNotReadyToDisplay &&
+            gui && gui->m_pMainInterface && !gui->m_nGlobalDialogState &&
+            !gui->m_dialogInputActive && !gui->m_bInGameMenuShown &&
+            !gui->GetGlobalFadeActive() && !m_pSWGuiManager->m_modalPanels.m_count;
+        const unsigned held=pressedGamepadButtons;
+        const unsigned pressed=pressedGamepadButtonsThisFrame;
+        const float seconds=std::min(.05f,std::max(0.f,float(m_pPauseTimer->GetSnapshotTimeDifference())*.000001f));
+        const float lookX=k1ControllerPointer?ios_gamepad_analog1X:0.f;
+        const float lookY=k1ControllerPointer?ios_gamepad_analog1Y:0.f;
+        const bool trace=std::getenv("K1_CONTROLLER_TEST")!=nullptr;
+        static bool guard=false,attack=false;
+        static unsigned long long controlledId=OBJECT_INVALID;
+        const auto* controlled=GetPlayerCreature();
+        const auto currentId=controlled?controlled->m_objectId:OBJECT_INVALID;
+        if(controlledId!=currentId) {
+            guard=attack=false;
+            controlledId=currentId;
+        }
+        if (k1ControllerPointer && !(m_mouseHideMask & MOUSEHIDE_CONTROLLER)) {
+            HideMouse(MOUSEHIDE_CONTROLLER);
+            if(trace) fprintf(stderr,"K1_CONTROLLER pointer=hidden\n");
+        } else if (!k1ControllerPointer && (m_mouseHideMask & MOUSEHIDE_CONTROLLER)) {
+            ShowMouse(MOUSEHIDE_CONTROLLER);
+            if(trace) fprintf(stderr,"K1_CONTROLLER pointer=mouse\n");
+        }
+        if(gameplay && (pressed & K1PadWalk)) {
+            padWalkLatched=!padWalkLatched;
+            if(trace) fprintf(stderr,"K1_CONTROLLER walk=%d\n",padWalkLatched);
+        }
+        padCombatInput=gameplay && (K1EngageEngaged() || K1EngagePlanning());
+        if(gameplay && (pressed & K1PadSlowTime)) {
+            HandleInputEvent(INPUTEVENT_PAD_PAUSE,INPUTKEY_DOWN);
+            if(trace) fprintf(stderr,"K1_CONTROLLER slow planning=%d paused=%d\n",K1EngagePlanning(),GetPausedByCombat()!=0);
+        }
+        const bool active=gameplay && K1EngageActive();
+        if(active && (pressed & K1PadConfirm)) {
+            K1EngageCycleStance();
+            if(trace) fprintf(stderr,"K1_CONTROLLER cycle_stance\n");
+        }
+        const bool nextGuard=active && (held & K1PadGuard);
+        const bool nextAttack=active && ((attack?held:pressed) & K1PadAttack);
+        if(guard!=nextGuard) {
+            K1EngageControllerGuard(nextGuard);
+            if(trace) fprintf(stderr,"K1_CONTROLLER guard=%d\n",nextGuard);
+        }
+        K1EngageControllerAxes(active?-ios_gamepad_analog0Y:0.f,
+            active?ios_gamepad_analog0X:0.f,
+            active?lookX:0.f,active?lookY:0.f,seconds,nextGuard,m_lastTarget);
+        if(attack!=nextAttack) {
+            const bool consumed=K1EngageControllerAttack(nextAttack);
+            if(trace) fprintf(stderr,"K1_CONTROLLER attack=%d consumed=%d\n",nextAttack,consumed);
+        }
+        guard=nextGuard;attack=nextAttack;
+
+        const bool planning=gameplay && K1EngagePlanning() && k1ControllerPointer;
+        const bool wasNavigating=padHudNavigation;
+        padHudNavigation=gameplay && k1ControllerPointer && K1EngageEnabled() &&
+            (planning || !K1EngageEngaged());
+        padAbilityInput=false;
+        if((padHudNavigation || wasNavigating) && gui && gui->m_pMainInterface)
+            padAbilityInput=gui->m_pMainInterface->K1ControllerHudInput(pressed,padHudNavigation,planning);
+        if(padHudNavigation && !planning && !padCombatInput && (pressed & K1PadConfirm)) {
+            // Keep native interaction available after browsing the HUD abilities.
+            if(m_lastTarget==OBJECT_INVALID && modernExploring) {
+                const auto hovered=gui->m_pMainInterface->m_mouseOverTargetId;
+                if(hovered!=OBJECT_INVALID) SetLastTarget(hovered,0);
+            }
+            if(trace) fprintf(stderr,"K1_CONTROLLER interact target=%llu\n",m_lastTarget);
+            HandleInputEvent(INPUTEVENT_DEFAULT_ACTION,INPUTKEY_DOWN);
+        }
+        if(gameplay && (pressed & K1PadParty)) {
+            HandleInputEvent(INPUTEVENT_PAD_CHANGE_CHARACTER,INPUTKEY_DOWN);
+            if(trace) fprintf(stderr,"K1_CONTROLLER change_party planning=%d paused=%d\n",
+                planning,GetPausedByCombat()!=0);
+        }
+        if(K1EngageEnabled() && (pressed & K1PadView) && !K1EngageCloseSandboxMenu() && gameplay) {
+            const bool sandbox=K1EngageArenaLoadoutActive();
+            if(sandbox) K1EngageRequestSandboxMenu();
+            else HandleInputEvent(INPUTEVENT_PAD_PARTY_ACTIVE,INPUTKEY_DOWN);
+            if(trace) fprintf(stderr,"K1_CONTROLLER view sandbox=%d\n",sandbox);
+        }
+
+        const bool padCamera=gameplay && k1ControllerPointer && !modernExploring &&
+            !padCombatInput && pOptions->m_nCameraMode==CClientOptions::CAMERA_MODE_ON_A_STICK &&
+            GetModule()->m_pCamera;
+        if(padCamera && !padExploreCamera) {
+            const auto rear=GetModule()->m_pCamera->GetOrientation().zdir();
+            modernYaw=std::atan2(-rear.y,-rear.x);
+            modernPitch=std::asin(std::max(-1.f,std::min(1.f,-rear.z)));
+        }
+        padExploreCamera=padCamera;
+        if(padExploreCamera || modernExploring) {
+            modernYaw=std::remainder(modernYaw-lookX*seconds*2.6f,6.283185307f);
+            modernPitch=std::max(-.85f,std::min(.55f,modernPitch-lookY*seconds*1.8f));
+            if(trace && lookY) fprintf(stderr,"K1_CONTROLLER explore_pitch=%g\n",modernPitch);
+        }
+    }
+#endif
     if (modernExploring) {
         const float dx = static_cast<float>(modernDX), dy = static_cast<float>(modernDY);
         const float sensitivity = .002f * (0.5f + pOptions->m_nMouseSensitivity * .01f);
@@ -686,6 +808,11 @@ gui_rule:
                 }
 #endif
 cursor_reset:
+#if KOTOR1 && defined(K2_UI_PC) && defined(K2_HOST_BUILD)
+                // A parked pointer must not reclaim GUI focus after gamepad navigation.
+                if (K1ControllerPointerActive() && ((m_inputClass & ~1u) == INPUTCLASS_GUI))
+                    goto cursor_hidden;
+#endif
 #if !KOTOR1  // K1 moves the GUI cursor even when it is hidden
                 if (IsCursorCurrentlyVisible() == 0)
                     goto cursor_hidden;
@@ -1153,11 +1280,10 @@ mouse_over_joint:
                 }
 #endif
                 float fWalk = static_cast<float>(g_pExoInput->PollInput(INPUTEVENT_WALK_MODIFY, INPUTCLASS_GAME));
-                if (fWalk == 0.0f
 #if KOTOR1 && defined(K2_UI_PC)
-                    && !K1EngageForceWalk() && !(modernExploring && K1ModernWalkHeld())
+                fWalk = K1ModernWalkHeld() || K1EngageForceWalk() || K1ControllerWalk();
 #endif
-                    )
+                if (fWalk == 0.0f)
                     m_pPlayerControl->SetPlayerWalking(0);
                 else
                     m_pPlayerControl->SetPlayerWalking(1);
@@ -1825,6 +1951,9 @@ int CClientExoAppInternal::HandleInputEvent(int nAction, int nParam)
             // A failed ShowSWInGameGui of the options screen forwards the menu toggle.
             if (m_pInGameGui->ShowSWInGameGui(CGuiInGame::SCREEN_OPTIONS) == 0)
                 goto soloFallback;
+#if KOTOR1 && defined(K2_UI_PC)
+            if(std::getenv("K1_CONTROLLER_TEST")) fprintf(stderr,"K1_CONTROLLER options_open=1\n");
+#endif
             SetInputClass(INPUTCLASS_GUI, 1);
             g_pAppManager->m_pClientExoApp->ShowTutorialWindow(
                 7, OBJECT_INVALID, OBJECT_INVALID, 0);
@@ -1913,7 +2042,7 @@ int CClientExoAppInternal::HandleInputEvent(int nAction, int nParam)
 #if KOTOR1 && defined(K2_UI_PC)
             if (nAction == INPUTEVENT_SELECT_NEXT || nAction == INPUTEVENT_SELECT_PREV) {
                 const bool combat = m_combatMode != 0 || K1EngageEngaged() || K1EngagePlanning();
-                SelectNearestObject(next, (m_combatMode != 0) << 1, !combat);
+                SelectNearestObject(next, combat ? 2 : 0, !combat);
                 if (std::getenv("K1_TARGET_CYCLE_TEST"))
                     fprintf(stderr, "K1_TARGET_CYCLE next=%d combat=%d autopause_setting=%d target=%llu\n",
                             next, combat, m_pClientOptions->m_bAutoPauseNewTarget != 0,
