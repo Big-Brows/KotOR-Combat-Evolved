@@ -8,15 +8,6 @@
 
 // The MSVC CRT's spelling of stat, which the port layer provides.
 extern "C" int  _stat(const char* pszPath, struct stat* pStat) throw();
-// The sibling below uses the 64-bit entry point instead, and the two disagree. Both spellings exist
-// in the engine, so neither is the one true stat.
-#if defined(K2_HOST_BUILD) && defined(__APPLE__)
-// 64-bit hosts have only the 64-bit-inode `struct stat`; `stat64` is the same record under its old
-// name. (bionic declares `struct stat64` itself, so the Android host build takes its own.)
-struct stat64 : stat {};
-extern "C" int stat64(const char* pszPath, struct stat64* pStat);
-#endif
-
 // The ASL2 time conversion. The engine mangles it as C++, so it must not be `extern "C"`.
 void MacSecondsToFileTime(uint64_t nSeconds, struct _FILETIME* pFileTime) throw();
 
@@ -274,8 +265,15 @@ int GetFileAttributesEx_core(const FSRef* pFSRef, _GET_FILEEX_INFO_LEVELS eInfoL
         SetLastError(ERROR_GEN_FAILURE);
         return 0;
     }
+#if defined(K2_HOST_BUILD) && defined(__APPLE__)
+    // Darwin's native stat already uses 64-bit file sizes.
+    struct stat st;
+    const int result = stat(pFSRef->m_sPath.c_str(), &st);
+#else
     struct stat64 st;
-    if (stat64(pFSRef->m_sPath.c_str(), &st) != 0) {
+    const int result = stat64(pFSRef->m_sPath.c_str(), &st);
+#endif
+    if (result != 0) {
         SetLastError(ERROR_GEN_FAILURE);
         return 0;
     }

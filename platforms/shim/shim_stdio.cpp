@@ -139,9 +139,7 @@ int access(const char* pszPath, int nMode)
 // GetFileAttributesEx_core calls bionic's stat64: on LP64 both name the same record, so both take the
 // stat path above. Windows has mingw-w64's own stat64, whose record is its own.
 int _stat(const char* pszPath, struct stat* pSt) { return stat(pszPath, pSt); }
-#if defined(__APPLE__)
-int stat64(const char* pszPath, struct stat* pSt) { return stat(pszPath, pSt); }
-#elif !defined(_WIN32)
+#if !defined(__APPLE__) && !defined(_WIN32)
 int stat64(const char* pszPath, struct stat64* pSt) { return stat(pszPath, reinterpret_cast<struct stat*>(pSt)); }
 #endif
 
