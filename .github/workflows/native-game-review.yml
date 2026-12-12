@@ -29,7 +29,18 @@ jobs:
             sudo apt-get install -y clang lld llvm libc++-dev libc++abi-dev libsdl2-dev libfreetype-dev libgl-dev libglu1-mesa-dev zlib1g-dev ninja-build librsvg2-bin xdelta3
           else
             # Controller prompt renders are already cached in the repository.
-            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 brew install cmake ninja sdl2-compat freetype xdelta
+            export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1
+            if [[ "$RUNNER_ARCH" == X64 ]]; then
+              # The Intel image already supplies build tools. Keep Homebrew from rebuilding CMake.
+              cmake --version
+              ninja --version
+              brew install pkgconf freetype xdelta
+              pkg-config --version
+              brew install --ignore-dependencies sdl3
+              brew install --ignore-dependencies sdl2-compat
+            else
+              brew install cmake ninja sdl2-compat freetype xdelta
+            fi
           fi
       - name: Verify portable asset setup with synthetic data
         run: python3 platforms/tools/test-native-ce-setup.py
