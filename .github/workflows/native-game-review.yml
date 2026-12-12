@@ -34,8 +34,11 @@ jobs:
               # The Intel image already supplies build tools. Keep Homebrew from rebuilding CMake.
               cmake --version
               ninja --version
-              brew install pkgconf freetype xdelta
+              brew install pkgconf freetype xz
               pkg-config --version
+              brew install --ignore-dependencies blake3
+              brew install --ignore-dependencies xdelta
+              xdelta3 -V
               brew install --ignore-dependencies sdl3
               brew install --ignore-dependencies sdl2-compat
             else
