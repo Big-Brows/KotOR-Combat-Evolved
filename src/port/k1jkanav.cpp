@@ -33,6 +33,9 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include <cstring>
 #include <new>
 #include <utility>
+#if !defined(_WIN32)
+#include "port/crtapi.h"
+#endif
 #define FINAL_BUILD
 // Host binding required by ratl string comparisons (graph math is unchanged).
 static int Q_stricmp(const char* a,const char* b) { return _stricmp(a,b); }
