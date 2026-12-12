@@ -3207,7 +3207,7 @@ void CSWGuiContainer::HandleInputEvent(int nType, int nVal)
             if(selected<0) selected=direction>0?2:0;
             selected=(selected+direction+3)%3;
             SetActiveControl(choices[selected],1);
-            if(std::getenv("K1_CONTROLLER_TEST"))
+            if(getenv("K1_CONTROLLER_TEST"))
                 fprintf(stderr,"K1_CONTROLLER loot_choice=%d\n",selected);
             return;
         }

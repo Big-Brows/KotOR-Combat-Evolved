@@ -574,7 +574,7 @@ void CSWCProjectile::SetBehaviorListTripleBallistic(int nCount)
     if(K1EngageEnabled() && nCount==PROJECTILE_TYPE_GRENADE) {
         m_oidTarget=CGameObjectArray::INVALIDOBJID;
         SetBehaviorListBallistic();
-        if(std::getenv("K1_GRENADE_MINE_TEST"))fprintf(stderr,"K1_GRENADE_FLIGHT spell=%d segments=1 duration=%u landing=%g,%g,%g\n",m_nProjectileSpellId,m_desiredPosTimer2,m_desiredPosition.x,m_desiredPosition.y,m_desiredPosition.z);
+        if(getenv("K1_GRENADE_MINE_TEST"))fprintf(stderr,"K1_GRENADE_FLIGHT spell=%d segments=1 duration=%u landing=%g,%g,%g\n",m_nProjectileSpellId,m_desiredPosTimer2,m_desiredPosition.x,m_desiredPosition.y,m_desiredPosition.z);
         return;
     }
 #endif
@@ -1638,7 +1638,7 @@ void CSWCProjectile::AIUpdate()
 
                     m_bArrived = 1;
 #if KOTOR1
-                    if(std::getenv("K1_GRENADE_MINE_TEST"))fprintf(stderr,"K1_GRENADE_LANDED spell=%d position=%g,%g,%g\n",m_nProjectileSpellId,m_position.x,m_position.y,m_position.z);
+                    if(getenv("K1_GRENADE_MINE_TEST"))fprintf(stderr,"K1_GRENADE_LANDED spell=%d position=%g,%g,%g\n",m_nProjectileSpellId,m_position.x,m_position.y,m_position.z);
 #endif
 
                     if (m_pSoundSource != 0) {

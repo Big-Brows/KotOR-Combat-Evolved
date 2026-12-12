@@ -10998,7 +10998,7 @@ void CSWSCreature::EventHandler(unsigned int nEventType, unsigned long long nCal
                 CalculateLastSpellProjectileTime(0);
             }
 #if KOTOR1
-            if(std::getenv("K1_GRENADE_MINE_TEST"))fprintf(stderr,"K1_GRENADE_IMPACT spell=%u target=%llu position=%g,%g,%g\n",pImpact->m_nSpellId,pImpact->m_targetId,m_castPosition.x,m_castPosition.y,m_castPosition.z);
+            if(getenv("K1_GRENADE_MINE_TEST"))fprintf(stderr,"K1_GRENADE_IMPACT spell=%u target=%llu position=%g,%g,%g\n",pImpact->m_nSpellId,pImpact->m_targetId,m_castPosition.x,m_castPosition.y,m_castPosition.z);
 #endif
             g_pVirtualMachine->RunScript(&pImpact->m_sScript, m_objectId, 1);
             SetEffectSpellId(static_cast<unsigned int>(-1));
@@ -11040,7 +11040,7 @@ void CSWSCreature::EventHandler(unsigned int nEventType, unsigned long long nCal
                 m_appearance.m_headId,CExoString("FadeDelayOnDeath"),&fadeDelay);
             SetFadeOutTime(fadeDelay>0?fadeDelay:2000);
             SetKeepCorpse(0);
-            if (std::getenv("K1_AJUNTA_TEST"))
+            if (getenv("K1_AJUNTA_TEST"))
                 fprintf(stderr,"K1_AJUNTA_FADE actor=%llu delay=%d keep=0\n",m_objectId,fadeDelay>0?fadeDelay:2000);
         } else if(GetDead()!=0) SetKeepCorpse(1);
         else

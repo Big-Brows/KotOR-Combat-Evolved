@@ -5901,7 +5901,7 @@ bool CSWGuiMainInterface::K1ControllerHudInput(unsigned pressed,bool navigation,
     if(slot>=engage) {
         if(pressed & K1PadConfirm) {
             const bool accepted=slot==disengage?K1EngageTryDisengage():K1EngageEnter();
-            if(std::getenv("K1_CONTROLLER_TEST"))
+            if(getenv("K1_CONTROLLER_TEST"))
                 fprintf(stderr,"K1_CONTROLLER confirm_disengage=%d accepted=%d\n",slot==disengage,accepted);
         }
         return false;
@@ -5923,10 +5923,10 @@ bool CSWGuiMainInterface::K1ControllerHudInput(unsigned pressed,bool navigation,
     if(pressed & K1PadQueueAbility) {
         if(slot<4) DoPersonalAction(slot,0);
         else DoTargetAction(slot-4,0);
-        if(std::getenv("K1_CONTROLLER_TEST"))
+        if(getenv("K1_CONTROLLER_TEST"))
             fprintf(stderr,"K1_CONTROLLER queue_ability slot=%d planning=%d\n",slot,planning);
     }
-    if(pressed && std::getenv("K1_CONTROLLER_TEST"))
+    if(pressed && getenv("K1_CONTROLLER_TEST"))
         fprintf(stderr,"K1_CONTROLLER planning_ability slot=%d buttons=%x\n",slot,pressed);
     return true;
 }
@@ -8987,7 +8987,7 @@ void CSWGuiMainInterface::Draw(float fDelta) {
 
     if (g_bShowIndicator != 0) {
 #if defined(K2_UI_PC)
-        static const bool hideCombatUi = std::getenv("K1_NO_COMBAT_UI") != nullptr;
+        static const bool hideCombatUi = getenv("K1_NO_COMBAT_UI") != nullptr;
         struct CombatUiMask {
             CSWGuiControl* controls[64];
             bool visibility[64];
