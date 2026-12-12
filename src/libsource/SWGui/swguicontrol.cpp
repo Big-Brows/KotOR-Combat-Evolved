@@ -9,6 +9,11 @@
 #include "guiingame.h"
 #include "CExoArrayListImpl.h"
 #include "port/libcmath.h"
+#if KOTOR1 && defined(K2_HOST_BUILD)
+// Character creation copies GUI labels, including their event arrays.
+template CExoArrayList<CSWGuiControlEvent>& CExoArrayList<CSWGuiControlEvent>::operator=(
+    const CExoArrayList<CSWGuiControlEvent>&);
+#endif
 #if !KOTOR1  // K2 only: K1 carries no CSWGuiExtent Add specialization
 template<> void CExoArrayList<CSWGuiExtent>::Add(CSWGuiExtent v);
 #endif
