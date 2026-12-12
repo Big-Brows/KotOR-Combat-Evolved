@@ -1296,8 +1296,8 @@ std::unordered_map<unsigned long long, PartyAmmoState> partyAmmo;
 
 void StoreNpcPartyAmmo(CSWSCreature* actor, const NpcPlayback& npc) {
     if (npc.nativeGun && actor && PartyCombatProtected(actor))
-        partyAmmo.insert_or_assign(actor->m_objectId,
-            PartyAmmoState{npc.gunAmmo, npc.gunRegenAt, npc.nextAttack, npc.gunRecovering});
+        partyAmmo[actor->m_objectId] =
+            PartyAmmoState{npc.gunAmmo, npc.gunRegenAt, npc.nextAttack, npc.gunRecovering};
 }
 
 PartyAmmoState RestorePartyAmmo(CSWSCreature* actor, int capacity, long long now) {
@@ -2159,8 +2159,8 @@ void Plan(bool retainPose = false) {
         auto* rangedActor=g_pAppManager->m_pClientExoApp->GetCreatureByGameObjectID(playerRanged.actor);
         if(rangedActor) rangedActor->SetDisableLookAt(playerRanged.savedLookAt);
         if (playerRanged.serverActor != OBJECT_INVALID)
-            partyAmmo.insert_or_assign(playerRanged.serverActor,
-                PartyAmmoState{playerRanged.ammo, playerRanged.regenAt, playerRanged.nextShot, false});
+            partyAmmo[playerRanged.serverActor] =
+                PartyAmmoState{playerRanged.ammo, playerRanged.regenAt, playerRanged.nextShot, false};
     }
     CancelRangedShot();
     playerRanged.engaged=false;
@@ -8822,7 +8822,8 @@ void DrawSaberSurfaceMarks(CAurScene* scene) {
     if(!mathOk) return;
     const auto now=g_pAppManager->m_pServerExoApp->GetWorldTimer()->GetSnapshotTime();
     if(previousScene.m_pObject!=scene || now<previousTime) {
-        marks.clear();trails.clear();fixtureTrail=Trail();fixtureFrames=0;fixtureDrawn=false;surfacesProbed=false;glowExpired=scorchExpired=false;
+        Trail emptyTrail;
+        marks.clear();trails.clear();fixtureTrail=emptyTrail;fixtureFrames=0;fixtureDrawn=false;surfacesProbed=false;glowExpired=scorchExpired=false;
         previousScene=scene;previousTime=-1;
     }
     const bool sample=now!=previousTime;previousTime=now;

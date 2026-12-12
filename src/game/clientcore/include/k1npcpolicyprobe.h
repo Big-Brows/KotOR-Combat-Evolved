@@ -158,8 +158,10 @@ void NpcCombatPolicyProbeTick() {
         fprintf(stderr,"K1_NPC_POLICY_COMPONENT_PASS boundaries=6 sources=11 serialization=11 legacy=11 module_collision=1\n");
         if(story) {
             auto actor=std::make_unique<CSWSCreature>(OBJECT_INVALID,0);
-            actor->m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE"),CExoString("sta_45darthmalak"));
-            actor->m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE_MODULE"),CExoString("STA_M45AD"));
+            CExoString source("sta_45darthmalak");
+            CExoString sourceModule("STA_M45AD");
+            actor->m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE"),source);
+            actor->m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE_MODULE"),sourceModule);
             const auto& tuning=NamedTuning(actor.get());
             if(tuning.poise!=150 || tuning.parry!=60 || tuning.speed!=120 || tuning.stance!=1) {
                 finish(false,"named_story_policy");return;

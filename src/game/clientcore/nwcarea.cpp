@@ -775,6 +775,7 @@ void CSWCArea::UnloadArea()
     auto* corpseIds=m_aCorpseIds;
 #endif
     for (int i = 0; i < corpseCount; i++) {
+        CGameObjectArray* pArr = g_pAppManager->m_pClientExoApp->GetGameObjectArray();
         const auto corpseId=corpseIds[i];
         CSWCCreature* pCreature = g_pAppManager->m_pClientExoApp->GetCreatureByGameObjectID(
             corpseIds[i]);
@@ -782,7 +783,6 @@ void CSWCArea::UnloadArea()
             CClientAIMaster* pMaster = g_pAppManager->m_pClientExoApp->GetClientAIMaster();
             pMaster->m_list.RemoveObject(static_cast<CSWCObject*>(pCreature));
             CGameObject* pObj=nullptr;
-            CGameObjectArray* pArr = g_pAppManager->m_pClientExoApp->GetGameObjectArray();
             if (pArr->Delete(corpseIds[i], &pObj) == CGameObjectArray::SUCCESS &&
                 pObj != 0 && static_cast<CSWCCreature*>(pObj->AsSWCCreature()) == pCreature) {
                 delete pCreature;
@@ -792,9 +792,9 @@ void CSWCArea::UnloadArea()
             }
         }
 #if KOTOR1 && defined(K2_UI_PC)
-        if(std::getenv("K1_ENGAGE_CORPSE_TEST")) {
+        if(getenv("K1_ENGAGE_CORPSE_TEST")) {
             CGameObject* remaining=nullptr;
-            const int result=pArray->GetGameObject(corpseId,&remaining);
+            const int result=pArr->GetGameObject(corpseId,&remaining);
             fprintf(stderr,"K1_CORPSE_UNLOAD_OBJECT id=%llu found=%d remaining=%d\n",corpseId,pCreature!=nullptr,
                 result==CGameObjectArray::SUCCESS && remaining!=nullptr);
         }
