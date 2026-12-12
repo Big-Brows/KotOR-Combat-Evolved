@@ -7,6 +7,9 @@
 #include "nwstrigger.h"
 #include "k1npctype.h"
 #include "k1groundmove.h"
+#if !defined(_WIN32)
+#include "port/crtapi.h"
+#endif
 #include "port/k1jkanav.h"
 #include "port/k1jkaai.h"
 #include "port/k1modern.h"
