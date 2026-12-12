@@ -1,4 +1,7 @@
 #include "nwscreature.h"
+#if KOTOR1 && defined(K2_UI_PC)
+#include <cstdlib>
+#endif
 #include "port/k1engage.h"
 #include "AURORA/aurmodel.h"
 #include "nwscriptconst.h"

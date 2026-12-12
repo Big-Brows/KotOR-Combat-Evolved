@@ -7231,8 +7231,8 @@ int CClientExoAppInternal::StartServices(int a, const CExoString& b, const CExoS
     g_pExoResMan->AddResourceDirectory(CExoString("TEMPCLIENT:"));
     g_pExoResMan->AddResourceDirectory(CExoString("OVERRIDE:"));
 #if defined(K2_UI_PC)
-    const char* profile = std::getenv("K2_USER_DIR");
-    if (profile && std::getenv("K1_SANDBOX_DEVELOPER")) {
+    const char* profile = getenv("K2_USER_DIR");
+    if (profile && getenv("K1_SANDBOX_DEVELOPER")) {
         g_pExoBase->m_pAliasList->Add(CExoString("K1MODS"),
             CExoString(profile) + CExoString("\\imported-override"));
         g_pExoResMan->AddResourceDirectory(CExoString("K1MODS:"));

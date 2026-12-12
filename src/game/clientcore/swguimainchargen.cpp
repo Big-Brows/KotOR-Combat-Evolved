@@ -1,4 +1,7 @@
 #include "swguimainchargen.h"
+#if KOTOR1 && defined(K2_UI_PC)
+#include <cstdlib>
+#endif
 #include "swgui.h"
 #include "guiingame.h"
 #include "swguiingame.h"

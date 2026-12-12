@@ -342,7 +342,7 @@ bool K1ModernCamera(CSWCameraOnAStick* camera)
     const Quaternion orbit = Quaternion(Vector(0, 0, 1), modernYaw - halfPi) *
                              Quaternion(Vector(1, 0, 0), halfPi + modernPitch);
     const Vector target = camera->GetTargetHeadPosition();
-    if (std::getenv("K1_MODERN_TEST")) {
+    if (getenv("K1_MODERN_TEST")) {
         static CSWCameraOnAStick* previous = nullptr;
         if (previous != camera) {
             previous = camera;
@@ -382,7 +382,7 @@ bool K1ModernCamera(CSWCameraOnAStick* camera)
             safeDistance = std::min(safeDistance, std::max(0.f, travel - clearance));
         }
     }
-    if (std::getenv("K1_CAMERA_CLEARANCE_TEST")) {
+    if (getenv("K1_CAMERA_CLEARANCE_TEST")) {
         static float previousPitch = 10.f;
         static float previousDistance = -1.f;
         if (std::abs(previousPitch - modernPitch) > .01f || std::abs(previousDistance - safeDistance) > .01f) {
@@ -424,7 +424,7 @@ void CClientExoAppInternal::ProcessInput(float fDelta)
     if (!m_bAreaNotReadyToDisplay) {
         extern void K1SandboxSetupStations();
         K1SandboxSetupStations();
-        if (std::getenv("K1_SANDBOX_DUNE_PROBE")) {
+        if (getenv("K1_SANDBOX_DUNE_PROBE")) {
             extern void K1SandboxProbeDune();
             K1SandboxProbeDune();
         }
@@ -480,7 +480,7 @@ void CClientExoAppInternal::ProcessInput(float fDelta)
                 modernDeltaX = 0;
                 modernDeltaY = 0;
                 cameraNeedsForward = false;
-                if (std::getenv("K1_MODERN_TEST"))
+                if (getenv("K1_MODERN_TEST"))
                     fprintf(stderr, "K1_MODERN_CINEMATIC_RETURN yaw=%g pitch=%g\n", modernYaw, modernPitch);
             } else {
                 const auto rear = module->m_pCamera->GetOrientation().zdir();
@@ -490,17 +490,17 @@ void CClientExoAppInternal::ProcessInput(float fDelta)
         }
         if (modern || (!K1EngageEngaged() && !K1EngagePlanning()))
             EnableMouseCameraRotateToggle(false, modern ? 1 : 0);
-        if (std::getenv("K1_MODERN_TEST"))
+        if (getenv("K1_MODERN_TEST"))
             fprintf(stderr, "K1_MODERN_CAPTURE active=%d relative=%d\n", modern, SDL_GetRelativeMouseMode());
     }
     // Camera handoffs and focus changes can release SDL capture independently
     // of the gameplay mode. Reacquire it whenever Modern owns exploration.
     if (modernExploring && !SDL_GetRelativeMouseMode()) {
         EnableMouseCameraRotateToggle(false, 1);
-        if (std::getenv("K1_MODERN_TEST") && SDL_GetRelativeMouseMode())
+        if (getenv("K1_MODERN_TEST") && SDL_GetRelativeMouseMode())
             fprintf(stderr, "K1_MODERN_CAPTURE repaired=1\n");
     }
-    const char* modernProbe = std::getenv("K1_MODERN_TEST");
+    const char* modernProbe = getenv("K1_MODERN_TEST");
     if (modernProbe && !std::strcmp(modernProbe, "handoff")) {
         static int phase = 0, frames = 0;
         if (phase == 0 && modernExploring && ++frames == 30) {
@@ -575,7 +575,7 @@ void CClientExoAppInternal::ProcessInput(float fDelta)
         const float seconds=std::min(.05f,std::max(0.f,float(m_pPauseTimer->GetSnapshotTimeDifference())*.000001f));
         const float lookX=k1ControllerPointer?ios_gamepad_analog1X:0.f;
         const float lookY=k1ControllerPointer?ios_gamepad_analog1Y:0.f;
-        const bool trace=std::getenv("K1_CONTROLLER_TEST")!=nullptr;
+        const bool trace=getenv("K1_CONTROLLER_TEST")!=nullptr;
         static bool guard=false,attack=false;
         static unsigned long long controlledId=OBJECT_INVALID;
         const auto* controlled=GetPlayerCreature();
@@ -669,7 +669,7 @@ void CClientExoAppInternal::ProcessInput(float fDelta)
         const float sensitivity = .002f * (0.5f + pOptions->m_nMouseSensitivity * .01f);
         modernYaw = std::remainder(modernYaw - dx * sensitivity, 6.283185307f);
         modernPitch = std::max(-.85f, std::min(.55f, modernPitch - dy * sensitivity));
-        if ((dx || dy) && std::getenv("K1_MODERN_TEST"))
+        if ((dx || dy) && getenv("K1_MODERN_TEST"))
             fprintf(stderr, "K1_MODERN_LOOK yaw=%g pitch=%g\n", modernYaw, modernPitch);
     }
 #endif
@@ -1707,7 +1707,7 @@ process_input_end:
             !dialoguePointer && m_inputClass != INPUTCLASS_DIALOG &&
             (!m_pInGameGui || !m_pInGameGui->m_nGlobalDialogState)) {
             CenterModernPointer(*this);
-            if (std::getenv("K1_MODERN_TEST"))
+            if (getenv("K1_MODERN_TEST"))
                 fprintf(stderr, "K1_MODERN_POINTER_RETURN x=%d y=%d paused=%d modal=%d\n",
                         m_pSWGuiManager->m_currentMousePos.x, m_pSWGuiManager->m_currentMousePos.y,
                         activeServer && activeServer->GetPauseState(2), panelCount);
@@ -1952,7 +1952,7 @@ int CClientExoAppInternal::HandleInputEvent(int nAction, int nParam)
             if (m_pInGameGui->ShowSWInGameGui(CGuiInGame::SCREEN_OPTIONS) == 0)
                 goto soloFallback;
 #if KOTOR1 && defined(K2_UI_PC)
-            if(std::getenv("K1_CONTROLLER_TEST")) fprintf(stderr,"K1_CONTROLLER options_open=1\n");
+            if(getenv("K1_CONTROLLER_TEST")) fprintf(stderr,"K1_CONTROLLER options_open=1\n");
 #endif
             SetInputClass(INPUTCLASS_GUI, 1);
             g_pAppManager->m_pClientExoApp->ShowTutorialWindow(
@@ -2043,7 +2043,7 @@ int CClientExoAppInternal::HandleInputEvent(int nAction, int nParam)
             if (nAction == INPUTEVENT_SELECT_NEXT || nAction == INPUTEVENT_SELECT_PREV) {
                 const bool combat = m_combatMode != 0 || K1EngageEngaged() || K1EngagePlanning();
                 SelectNearestObject(next, combat ? 2 : 0, !combat);
-                if (std::getenv("K1_TARGET_CYCLE_TEST"))
+                if (getenv("K1_TARGET_CYCLE_TEST"))
                     fprintf(stderr, "K1_TARGET_CYCLE next=%d combat=%d autopause_setting=%d target=%llu\n",
                             next, combat, m_pClientOptions->m_bAutoPauseNewTarget != 0,
                             m_lastTarget);
@@ -3397,7 +3397,7 @@ void CClientExoAppInternal::PerformLButtonUpAction()
                     ? ActionIconToMouseCursor(modernActions.m_pArray[0].m_nActionId, 0)
                     : MOUSECURSOR_DEFAULT;
             }
-            if (std::getenv("K1_MODERN_TEST"))
+            if (getenv("K1_MODERN_TEST"))
                 fprintf(stderr, "K1_MODERN_CLICK target=%llu interact=%d icon=%d\n",
                         target, interact, modernCursor);
         }

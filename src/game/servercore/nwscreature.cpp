@@ -11966,9 +11966,12 @@ int CSWSCreature::LoadFromTemplate(const CResRef& resRef, int flag)
     SetActivity(ACTIVITY_STEALTH, pGff->ReadFieldBYTE(&topStruct, const_cast<char*>("StealthMode"), bSuccess, 0), 0);
     LoadObjectState(pGff, &topStruct);
 #if KOTOR1
-    m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE"),CExoString(resRef.GetResRefStr()));
-    if(auto* module=g_pAppManager->m_pServerExoApp->GetModule())
-        m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE_MODULE"),module->GetModuleResourceName());
+    CExoString source(resRef.GetResRefStr());
+    m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE"),source);
+    if(auto* module=g_pAppManager->m_pServerExoApp->GetModule()) {
+        CExoString sourceModule=module->GetModuleResourceName();
+        m_scriptVars.SetString(CExoString("K1_ENGAGE_SOURCE_MODULE"),sourceModule);
+    }
     GrantMarlTwoWeaponFighting(*this);
 #endif
 

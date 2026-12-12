@@ -1,4 +1,7 @@
 #include "k2stdint.h"
+#if KOTOR1 && defined(K2_UI_PC)
+#include <cstdlib>
+#endif
 #include "port/k1engage.h"
 #include "port/sdlapi.h"
 #include "swguicontrol.h"
