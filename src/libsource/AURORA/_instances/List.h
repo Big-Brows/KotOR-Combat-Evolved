@@ -6,7 +6,7 @@
 // clash with this tree's hand-written prototypes. Declarations only: a definition here would collide
 // with both libc++'s <new> and the definitions a few translation units carry themselves. The size is
 // the compiler's own size_t.
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) || (defined(__APPLE__) && defined(K2_HOST_BUILD))
 #include <new>
 #else
 void* operator new(__SIZE_TYPE__, void* p) throw();

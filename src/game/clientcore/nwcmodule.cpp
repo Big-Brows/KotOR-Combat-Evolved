@@ -41,7 +41,7 @@ const int CCameraSettings::CAMERA_FREE_LOOK = 1;
 
 // Placement new, defined here so this TU always has a local definition. Kept separate from <new>,
 // which pulls in <math.h> and conflicts with the throw()-specified math declarations below.
-#if !defined(_MSC_VER)
+#if !defined(_MSC_VER) && !(defined(__APPLE__) && defined(K2_HOST_BUILD))
 inline void* operator new(size_t, void* p) throw() { return p; }
 #endif
 

@@ -3,7 +3,7 @@
 #include "nwsscriptevent.h"
 #include "CExoArrayListImpl.h"
 
-#if !defined(_MSC_VER)  // cl.exe takes the inline one from <new>, through List.h
+#if !defined(_MSC_VER) && !(defined(__APPLE__) && defined(K2_HOST_BUILD))
 inline void* operator new(size_t, void* p) throw() { return p; }
 #endif
 

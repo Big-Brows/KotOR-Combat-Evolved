@@ -8,7 +8,7 @@
 #include "swguidrawable.h"
 #include "guiingame.h"
 #include "clientexoapp.h"
-#include "clientexoappinternal.h"
+#include "ClientExoAppInternal.h"
 #include "appmanager.h"
 #include "exoresman.h"
 #include "exoinputinternal.h"

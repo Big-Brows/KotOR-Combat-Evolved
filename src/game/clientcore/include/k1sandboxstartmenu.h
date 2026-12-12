@@ -1,6 +1,6 @@
 #pragma once
 #include "k1sandboxsaves.h"
-#include "clientexoappinternal.h"
+#include "ClientExoAppInternal.h"
 #include <sstream>
 
 void StartK1CharacterSession(const CExoString& module);
