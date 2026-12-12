@@ -265,7 +265,7 @@ int CSWCCreatureAppearance::RequestHeadAppearance(CCAppearanceInfo* pInfo)
 #if KOTOR1 && defined(K2_UI_PC)
 static bool IsFiberArmorModel(const CResRef& model)
 {
-    return model == "k1fiber_m" || model == "k1fiber_f";
+    return model == CResRef("k1fiber_m") || model == CResRef("k1fiber_f");
 }
 
 static CResRef FiberArmorModel(CSWCCreature* wearer, const CCAppearanceInfo& appearance)
