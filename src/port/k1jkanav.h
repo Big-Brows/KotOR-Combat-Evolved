@@ -16,6 +16,7 @@ struct Contact {
 struct World {
     virtual ~World()=default;
     virtual Contact trace(Point from,Point to,bool ignoreCharacters)=0;
+    virtual bool reachable(Point from,Point to) { return trace(from,to,true).clear; }
     virtual int random(int low,int high)=0;
 };
 struct State {
@@ -25,10 +26,11 @@ struct State {
     int avoidSide=1,lastAvoidSide=0;
     long long sideDebounce=0;
     std::vector<int> path;
-    Point pathGoal;
+    Point failedGoal;
+    long long retryRouteAt=0;
     bool active=false,blocked=false;
     int searches=0,avoidances=0;
-    void stop() { velocity=Point();steering=Point();path.clear();active=false; }
+    void stop() { velocity=Point();steering=Point();path.clear();retryRouteAt=0;active=false; }
 };
 class Navigator {
 public:

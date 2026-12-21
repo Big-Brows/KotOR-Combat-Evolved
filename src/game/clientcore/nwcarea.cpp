@@ -1,6 +1,9 @@
 #include "k2stdint.h"
 #include "nwcarea.h"
 #include "port/k1engage.h"
+#if KOTOR1 && defined(K2_UI_PC) && defined(K2_HOST_BUILD)
+extern "C" void K1WarmAreaShaders();
+#endif
 #include "AURORA/aurmodel.h"
 #include "CExoArrayListImpl.h"
 #include "appmanager.h"
@@ -2138,6 +2141,9 @@ int CSWCArea::LoadArea(CAurCamera* pCamera, CGuiAreaLoadscreen* pLoadscreen, int
             }
 #if KOTOR1 && defined(K2_UI_PC)
             K1EngagePreloadNavigation(this);
+#ifdef K2_HOST_BUILD
+            K1WarmAreaShaders();
+#endif
 #endif
             return 1;
         }

@@ -228,7 +228,8 @@ enum { LOC_INDICES, LOC_WEIGHTS, LOC_POSITION, LOC_NORMAL, LOC_TEXCOORD0, LOC_TE
 
 class KotorProgram {
 public:
-    explicit KotorProgram(ProgramType type)
+    explicit KotorProgram(ProgramType type) : KotorProgram(type.m_nFlags) {}
+    explicit KotorProgram(int flags)
     {
         m_nCameraSerial = 0;
         m_nFogSerial = 0;
@@ -239,7 +240,7 @@ public:
         for (float& f : m_afFragmentShaderParams) f = -1.0f;
         for (float& f : m_afVertexShaderParams) f = -1.0f;
         m_uProgram = 0;
-        m_nFlags = type.m_nFlags;
+        m_nFlags = flags;
         Use();
     }
 
@@ -675,6 +676,21 @@ void k1host_trace_poise_shader(const char* stage)
         stage,program,s_pCurrent?s_pCurrent->m_nFlags:-1,s_bSkinning,s_fAlphaTestRef,s_bFogDisabled,s_bFixedFunctionUnitsDirty,
         s_nCameraSerial,s_nFogSerial,s_lightMaterialData[0],s_lightMaterialData[1],s_lightMaterialData[2],s_lightData[0],s_lightData[1],s_lightData[2],
         s_cameraMatrix[0],s_cameraMatrix[5],s_cameraMatrix[10]);
+}
+
+void K1WarmAreaShaders()
+{
+    // Compile the common area and skinned-character variants while the
+    // loading screen is still up. Keep the current program and GL arrays.
+    constexpr unsigned variants[] = {0x1, 0x2, 0x20, 0x21, 0x22};
+    int previous = 0;
+    k2gl::glGetIntegerv(GL_CURRENT_PROGRAM, &previous);
+    for (unsigned flags : variants) {
+        KotorProgram*& slot = s_Programs[flags];
+        if (!slot)
+            slot = new KotorProgram(static_cast<int>(flags));
+    }
+    k2gl::glUseProgram(static_cast<unsigned>(previous));
 }
 
 void android_port_glBindProgramARB(unsigned int target, unsigned int id)

@@ -2687,7 +2687,7 @@ void K1EngageBeforeBodyUnload(CSWCCreature* actor) {
     // Native unload precedes the replacement LoadModel callback. Clear pointers
     // here, before the tree dies or its address can be reused. Internal stance
     // rebuilds already clear loadedBody and retain their existing blend path.
-    if(old && old==loadedBody && IsSourceBody(old) && WearableNativeResource(old->m_pModel->m_szName)) {
+    if(old && old==loadedBody && old->m_pModel && IsSourceBody(old) && WearableNativeResource(old->m_pModel->m_szName)) {
         ReleaseAnimations(old);loadedBody=nullptr;playerPlayback={};
         nativeIdlePose.clear();nativeStaffGuardPose.clear();nativeDualGuardPose.clear();
         state.ClearInputs();state.attacking=false;state.chainSwings=0;++attackSerial;
@@ -6236,6 +6236,12 @@ struct JkaWorld:K1JkaNav::World {
     explicit JkaWorld(CSWSCreature* a,CSWSArea* map=nullptr):actor(a),area(map?map:static_cast<CSWSArea*>(a->GetArea())){}
     int random(int low,int high)override {return low-1+g_pRules->RollDice(1,high-low+1);}
     K1JkaNav::Contact trace(K1JkaNav::Point a,K1JkaNav::Point b,bool ignoreCharacters)override {
+        return traceGeometry(a,b,ignoreCharacters,true);
+    }
+    bool reachable(K1JkaNav::Point a,K1JkaNav::Point b) override {
+        return traceGeometry(a,b,true,false).clear;
+    }
+    K1JkaNav::Contact traceGeometry(K1JkaNav::Point a,K1JkaNav::Point b,bool ignoreCharacters,bool needContact) {
         const Vector from=KotorPoint(a),to=KotorPoint(b),delta=to-from;
         auto* path=actor->m_pPathfindInfo;
         const auto savedIgnore=path->m_bIgnoreCrePath;
@@ -6271,7 +6277,7 @@ struct JkaWorld:K1JkaNav::World {
         const bool clear=geometry(to,&hit);
         float first=1.f;
         K1JkaNav::Contact result;result.clear=clear;result.position=b;
-        if(!clear) {
+        if(!clear && needContact) {
             // The walkmesh primitive can report an outside-room result without
             // a hit fraction. Recover its first safe boundary for gi.trace.
             float low=0,high=1;

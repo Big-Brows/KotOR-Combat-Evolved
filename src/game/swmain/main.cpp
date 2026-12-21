@@ -2553,6 +2553,10 @@ void GameUpdate()
     MacCreateBinkShaders();
 
     g_GameLoopTime = static_cast<float>(g_pExoBase->m_pTimers->GetHighResolutionTimer() - nFrameStart) * 0.001f;
+    static const bool logSlowFrames = getenv("K2_SLOW_FRAMES") != nullptr;
+    if (logSlowFrames && g_GameLoopTime > 25.0f)
+        fprintf(stderr, "K2_SLOW_UPDATE total_ms=%.2f client_ms=%.2f server_ms=%.2f\n",
+                g_GameLoopTime,g_ClientUpdateTime,g_ServerUpdateTime);
 }
 
 void GameDeinit()

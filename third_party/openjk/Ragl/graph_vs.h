@@ -212,7 +212,7 @@ public:
 	typedef typename ratl::pool_vs<TEDGE,		MAXEDGES>				TEdges;
 	struct	SNodeNeighbor
 	{
-		short	mEdge;
+		int		mEdge; // K12 graphs can exceed the signed 16-bit edge range.
 		short	mNode;
 	};
 	typedef typename ratl::vector_vs<SNodeNeighbor,  MAXNODENEIGHBORS>	TNodeNeighbors;

@@ -33,9 +33,6 @@ along with this program; if not, see <http://www.gnu.org/licenses/>.
 #include <cstring>
 #include <new>
 #include <utility>
-#if !defined(_WIN32)
-#include "port/crtapi.h"
-#endif
 #define FINAL_BUILD
 // Host binding required by ratl string comparisons (graph math is unchanged).
 static int Q_stricmp(const char* a,const char* b) { return _stricmp(a,b); }
@@ -170,14 +167,14 @@ struct Edge { int a=0,b=0;float distance=0; };
 // Larger storage capacities adapt KotOR meshes; the imported graph search is
 // unchanged. Capacity exhaustion fails explicitly, never delegates to K12 AI.
 // Large campaign areas can exceed 4,096 walkmesh anchors.
-constexpr int MaxNodes=8192,MaxEdges=MaxNodes*8,MaxNeighbors=20;
+constexpr int MaxNodes=8192,MaxNeighbors=20,MaxEdges=MaxNodes*(MaxNeighbors-1)/2+2;
 using Graph=ragl::graph_vs<Node,MaxNodes,Edge,MaxEdges,MaxNeighbors>;
 struct GraphUser:Graph::user {
     Graph& graph;World& world;
     GraphUser(Graph& g,World& w):graph(g),world(w){}
     bool can_be_invalid(const Edge&)const override{return true;}
     bool is_valid(Edge& e,int)const override {
-        return world.trace(point(graph.get_node(e.a).position),point(graph.get_node(e.b).position),true).clear;
+        return world.reachable(point(graph.get_node(e.a).position),point(graph.get_node(e.b).position));
     }
     float cost(const Node& a,const Node& b)const override{return a.position.Dist(b.position);}
     float cost(const Edge& e,const Node&)const override{return e.distance;}
@@ -190,11 +187,17 @@ struct GraphUser:Graph::user {
 struct Navigator::Impl {
     Graph graph;
     int nearest(CVec3 at,World& world) {
+        constexpr std::size_t MaxAnchorTraces=64;
+        constexpr float AnchorReach=200.f;
         std::vector<std::pair<float,int>> candidates;
-        for(int i=1;i<=graph.size_nodes();++i) if(graph.node_has_neighbors(i))
-            candidates.emplace_back(at.Dist2(graph.get_node(i).position),i);
-        std::sort(candidates.begin(),candidates.end());
-        for(const auto& c:candidates) if(world.trace(point(at),point(graph.get_node(c.second).position),true).clear) return c.second;
+        for(int i=1;i<=graph.size_nodes();++i) if(graph.node_has_neighbors(i)) {
+            const float distance=at.Dist2(graph.get_node(i).position);
+            if(distance<=AnchorReach*AnchorReach) candidates.emplace_back(distance,i);
+        }
+        const auto end=candidates.begin()+std::min(candidates.size(),MaxAnchorTraces);
+        std::partial_sort(candidates.begin(),end,candidates.end());
+        for(auto it=candidates.begin();it!=end;++it)
+            if(world.reachable(point(at),point(graph.get_node(it->second).position))) return it->second;
         return 0;
     }
 };
@@ -278,19 +281,28 @@ bool Navigator::build(const std::vector<Point>& points,World& world) {
     auto& graph=impl->graph;graph.clear();
     if(points.empty() || points.size()>=MaxNodes) return false;
     for(auto p:points) graph.insert_node({vec(p)});
+    constexpr float LinkReach=200.f;
+    std::vector<std::pair<float,int>> alongX;
+    alongX.reserve(points.size());
+    for(int i=1;i<=graph.size_nodes();++i)
+        alongX.emplace_back(graph.get_node(i).position[0],i);
+    std::sort(alongX.begin(),alongX.end());
     for(int a=1;a<=graph.size_nodes();++a) {
         std::vector<std::pair<float,int>> neighbors;
         const auto at=graph.get_node(a).position;
-        for(int b=a+1;b<=graph.size_nodes();++b) {
+        const auto first=std::lower_bound(alongX.begin(),alongX.end(),std::make_pair(at[0]-LinkReach,0));
+        for(auto it=first;it!=alongX.end() && it->first<=at[0]+LinkReach;++it) {
+            const int b=it->second;
+            if(b<=a) continue;
             const float d=at.Dist2(graph.get_node(b).position);
-            if(d>0.f && d<=200.f*200.f) neighbors.emplace_back(d,b);
+            if(d>0.f && d<=LinkReach*LinkReach) neighbors.emplace_back(d,b);
         }
         std::sort(neighbors.begin(),neighbors.end());
         for(const auto& n:neighbors) {
             if(graph.get_node_neighbors(a).size()>=MaxNeighbors-1) break;
             if(graph.get_node_neighbors(n.second).size()>=MaxNeighbors-1) continue;
             if(graph.size_edges()>=MaxEdges-2) return false;
-            if(!world.trace(point(at),point(graph.get_node(n.second).position),true).clear) continue;
+            if(!world.reachable(point(at),point(graph.get_node(n.second).position))) continue;
             graph.connect_node({a,n.second,std::sqrt(n.first)},a,n.second);
         }
     }
@@ -302,18 +314,29 @@ bool Navigator::move(State& actor,Point goal,float reachedRadius,World& world,lo
     if(suser.mPosition.Dist2(destination)<reachedRadius*reachedRadius) {
         actor.path.clear();Stop(suser);DeActivate(actor,suser);return true;
     }
-    if(world.trace(actor.position,goal,true).clear) {
+    if(world.reachable(actor.position,goal)) {
+        actor.retryRouteAt=0;
         actor.path.clear();Seek(suser,destination,reachedRadius*2.f);
     } else {
+        const auto stopRoute=[&](){Stop(suser);DeActivate(actor,suser);return false;};
+        if(now<actor.retryRouteAt && destination.Dist2(vec(actor.failedGoal))<40.f*40.f)
+            return stopRoute();
+        const auto retryLater=[&](){
+            actor.path.clear();
+            actor.failedGoal=goal;
+            actor.retryRouteAt=now+400;
+            return stopRoute();
+        };
+        actor.retryRouteAt=0;
         auto& graph=impl->graph;
         const int target=impl->nearest(destination,world);
-        if(!target) {actor.path.clear();Stop(suser);DeActivate(actor,suser);return false;}
+        if(!target) return retryLater();
         if(actor.path.empty() || actor.path.front()!=target) {
             const int start=impl->nearest(suser.mPosition,world);
-            if(!start) {Stop(suser);DeActivate(actor,suser);return false;}
+            if(!start) return retryLater();
             Graph::search search(start,target);GraphUser user(graph,world);
             graph.astar(search,user);++actor.searches;actor.path.clear();
-            if(!search.success()) {Stop(suser);DeActivate(actor,suser);return false;}
+            if(!search.success()) return retryLater();
             for(search.path_begin();!search.path_end();search.path_inc()) actor.path.push_back(search.path_at());
         }
         // NAV's source path is end-to-start. Consume reached points and skip
